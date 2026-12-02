@@ -34,7 +34,7 @@ function reportedUsage(usage, model) {
   const input = tokenCount(usage?.prompt_tokens);
   const output = tokenCount(usage?.completion_tokens);
   const total = tokenCount(usage?.total_tokens);
-  if (input === undefined || output === undefined) return { tokens: total, outputTokens: output };
+  if (input === undefined || output === undefined) return { tokens: total, inputTokens: input, outputTokens: output };
   const tokens = Math.max(total ?? 0, input + output);
   return { tokens, outputTokens: tokens - input, nanos: input * model.input + (tokens - input) * model.output };
 }
@@ -61,6 +61,9 @@ export async function runChat({ jobId, email, model, messages }) {
   const keys = dailyUsageKeys(email);
 
   try {
+    if (model === 'doubao-seed-2-0-mini-260215') {
+      throw new Error('CometAPI снял Doubao Seed 2.0 Mini. Выбери Doubao Seed 2.1 Turbo в /models');
+    }
     const selected = typeof model === 'string' && Object.hasOwn(MODELS, model) ? MODELS[model] : undefined;
     if (!selected) throw new Error('Такой модели нет');
     const { plan: tier, per: period } = effective(await store.get(`u:${email}`, { type: 'json' }));
@@ -86,11 +89,21 @@ export async function runChat({ jobId, email, model, messages }) {
     });
     const result = await response.json().catch(() => ({}));
     const usage = reportedUsage(result?.usage, selected);
-    const rejected = REJECTION_STATUSES.has(response.status) && usage.tokens === undefined && usage.outputTokens === undefined;
+    const providerError = result?.error?.message;
+    const unavailable = selected.provider === 'comet' && (
+      (response.status === 503 && result?.error?.code === 'model_not_found') ||
+      (typeof providerError === 'string' && providerError.startsWith('The requested model is temporarily unavailable.'))
+    );
+    const noUsage = usage.tokens === undefined && usage.inputTokens === undefined && usage.outputTokens === undefined;
+    const rejected = (REJECTION_STATUSES.has(response.status) || unavailable) && noUsage;
     const settled = await settleQuota(store, keys.current, jobId, { ...usage, rejected });
     if (!settled) throw new Error('Не удалось подтвердить дневной расход');
     if (settled.exceeded) throw new Error('Провайдер превысил выделенный лимит. Ответ остановлен');
-    if (!response.ok || result?.error) throw new Error(result?.error?.message || `Ошибка модели ${response.status}`);
+    if (unavailable) {
+      const requestId = typeof providerError === 'string' && providerError.match(/\(request id: [\w-]+\)/i)?.[0];
+      throw new Error(`${selected.name} временно недоступна в CometAPI. Попробуй позже.${requestId ? ` ${requestId}` : ''}`);
+    }
+    if (!response.ok || result?.error) throw new Error(providerError || `Ошибка модели ${response.status}`);
 
     const choice = result?.choices?.[0];
     const reply = choice?.message?.content;

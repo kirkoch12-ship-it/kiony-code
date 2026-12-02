@@ -7,6 +7,7 @@ import { db, StorageConfigurationError } from '../../lib/store.mjs';
 export const config = { path: '/api/*' };
 
 const json = (status, body) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
+const modelsByPrice = Object.entries(MODELS).sort(([, a], [, b]) => a.output - b.output || a.input - b.input);
 const hashPw = (pw, salt) => crypto.scryptSync(pw, salt, 32).toString('hex');
 const loadUser = email => db().get(`u:${email}`, { type: 'json' });
 const saveUser = (email, u) => db().setJSON(`u:${email}`, u);
@@ -51,7 +52,7 @@ async function me(req) {
     until,
     limits: { req: p.req, tok: p.tok, bud: p.bud[per], inTok: p.inTok, maxTok: p.maxTok },
     usage: await dailyUsage(email),
-    models: Object.entries(MODELS).map(([id, m]) => ({ id, name: m.name, cap: m.caps[plan] || 0 })),
+    models: modelsByPrice.map(([id, m]) => ({ id, name: m.name, cap: m.caps[plan] || 0 })),
     plans: PLANS.map(x => ({ name: x.name, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m })),
   });
 }
