@@ -11,12 +11,12 @@ const PLANS = [
 // provider: какой сервис вызывать. upstream: точное имя модели у провайдера, если оно отличается.
 // cost: $ за 1 млн токенов (для coarena берём большую из цен in/out — с запасом).
 const MODELS = {
-  'gpt-oss-20b-free':            { name: 'gpt-oss-20b (free)', provider: 'comet',   cost: 0,    caps: [15, 15, 20, 25] },
-  'doubao-seed-2-0-mini-260215': { name: 'Doubao-Seed-2.0',    provider: 'comet',   cost: 0.03, caps: [8, 12, 16, 24] },
-  'claude-haiku-5-5':            { name: 'Claude Haiku 5.5',   provider: 'comet',   cost: 0.1,  caps: [3, 25, 40, 55] },
-  'gpt-6-luna':                  { name: 'GPT-6 Luna',         provider: 'comet',   cost: 0.1,  caps: [3, 25, 40, 55] },
-  'gemini-4-argon':              { name: 'Gemini 4 Argon',     provider: 'comet',   cost: 2,    caps: [5, 10, 20, 40] },
-  'gpt-6-2-sol':                 { name: 'GPT-6.2 Sol',        provider: 'coarena', cost: 6,    caps: [2, 5, 10, 20] },
+  'gemini-3-8-flash':            { name: 'Gemini 3.8 Flash',    provider: 'coarena', cost: 0,    caps: [15, 15, 20, 25] },
+  'deepseek-v4-1-flash-1017':    { name: 'DeepSeek V4.1 Flash', provider: 'coarena', cost: 0,    caps: [15, 15, 20, 25] },
+  'gpt-6-luna':                  { name: 'GPT-6 Luna',          provider: 'coarena', cost: 0,    caps: [15, 15, 20, 25] },
+  'claude-haiku-5-5':            { name: 'Claude Haiku 5.5',    provider: 'comet',   cost: 0.1,  caps: [3, 25, 40, 55] },
+  'doubao-seed-2-0-mini-260215': { name: 'Doubao-Seed-2.0',     provider: 'comet',   cost: 0.03, caps: [8, 12, 16, 24] },
+  'gpt-6-2-sol':                 { name: 'GPT-6.2 Sol',         provider: 'comet', cost: 6,    caps: [2, 5, 10, 20] },
 };
 
 // Адреса и ключи берутся из настроек Netlify (Environment variables), в коде их нет
