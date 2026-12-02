@@ -36,7 +36,16 @@ function reportedUsage(usage, model) {
   const total = tokenCount(usage?.total_tokens);
   if (input === undefined || output === undefined) return { tokens: total, inputTokens: input, outputTokens: output };
   const tokens = Math.max(total ?? 0, input + output);
-  return { tokens, outputTokens: tokens - input, nanos: input * model.input + (tokens - input) * model.output };
+  const nanos = model ? input * model.input + (tokens - input) * model.output : undefined;
+  return { tokens, outputTokens: tokens - input, nanos };
+}
+
+function coarenaSubstitution(response, result, requestedModel) {
+  const id = response.headers.get('x-coarena-substituted-to') || response.headers.get('x-coarena-model') || result?.model;
+  if (typeof id !== 'string' || !/^[a-z0-9._-]{1,96}$/i.test(id) || id === requestedModel) return null;
+  const model = Object.hasOwn(MODELS, id) && MODELS[id].provider === 'coarena' ? MODELS[id] : undefined;
+  const reason = response.headers.get('x-coarena-substitution-reason');
+  return { name: model?.name || id, model, reason };
 }
 
 async function claimJob(store, key, email) {
@@ -78,15 +87,17 @@ export async function runChat({ jobId, email, model, messages }) {
     const reservation = await reserveQuota(store, keys, { jobId, modelId: model, model: selected, plan, period, cap, inputTokens });
     if (!reservation) return;
 
+    const requestedModel = selected.upstream || model;
     const outputLimitParam = selected.outputLimitParam || 'max_tokens';
     const response = await fetch(base.replace(/\/+$/, '') + '/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({ model: selected.upstream || model, messages: prepared, [outputLimitParam]: reservation.maxOutput }),
+      body: JSON.stringify({ model: requestedModel, messages: prepared, [outputLimitParam]: reservation.maxOutput }),
       signal: AbortSignal.timeout(150000),
     });
     const result = await response.json().catch(() => ({}));
-    const usage = reportedUsage(result?.usage, selected);
+    const substitution = selected.provider === 'coarena' ? coarenaSubstitution(response, result, requestedModel) : null;
+    const usage = reportedUsage(result?.usage, substitution ? substitution.model : selected);
     const providerError = result?.error?.message;
     const unavailable = selected.provider === 'comet' && (
       (response.status === 503 && result?.error?.code === 'model_not_found') ||
@@ -102,6 +113,12 @@ export async function runChat({ jobId, email, model, messages }) {
       throw new Error(`${selected.name} временно недоступна в CometAPI. Попробуй позже.${requestId ? ` ${requestId}` : ''}`);
     }
     if (!response.ok || result?.error) throw new Error(providerError || `Ошибка модели ${response.status}`);
+    if (substitution) {
+      let message = `Coarena ответила моделью ${substitution.name} на запрос к ${selected.name}.`;
+      if (substitution.reason === 'cost_routing') message += ' Coarena выбрала более дешёвую модель.';
+      if (substitution.reason === 'provider_restricted') message += ' Поставщик выбранной модели отключён для этого аккаунта Coarena.';
+      throw new Error(message);
+    }
 
     const choice = result?.choices?.[0];
     const reply = choice?.message?.content;
