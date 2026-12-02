@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getStore } from '@netlify/blobs';
+import { db, StorageConfigurationError } from '../../lib/store.mjs';
 
 // Лимиты такие же, как в Kiony AI. Счётчики у Kiony Code свои.
 const PLANS = [
@@ -20,8 +20,7 @@ const MODELS = {
 
 export const config = { path: '/api/*' };
 
-const db = () => getStore('kiony-code');
-const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const json = (status, body) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 const day = () => new Date().toISOString().slice(0, 10);
 const hashPw = (pw, salt) => crypto.scryptSync(pw, salt, 32).toString('hex');
 const loadUser = email => db().get(`u:${email}`, { type: 'json' });
@@ -79,9 +78,16 @@ async function me(req) {
   });
 }
 
-// Запуск ответа: сразу возвращаем jobId, а работу делает фоновая функция chat-background
-async function chatStart(req) {
-  const token = tokenOf(req);
+async function startNetlifyChat(req, { jobId, model, messages }) {
+  const response = await fetch(new URL('/.netlify/functions/chat-background', req.url), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jobId, token: tokenOf(req), model, messages }),
+  });
+  if (!response.ok) throw new Error(`фоновая функция не запустилась (код ${response.status})`);
+}
+
+async function chatStart(req, startChat) {
   const email = await userOf(req);
   if (!email) return json(401, { error: 'Нужен вход' });
   const { model, messages } = await req.json();
@@ -90,14 +96,9 @@ async function chatStart(req) {
   const jobId = crypto.randomUUID();
   await db().setJSON(`job:${jobId}`, { email, status: 'pending' });
   try {
-    const bg = await fetch(new URL(req.url).origin + '/.netlify/functions/chat-background', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jobId, token, model, messages }),
-    });
-    if (!bg.ok) await db().setJSON(`job:${jobId}`, { email, status: 'error', error: `фоновая функция не запустилась (код ${bg.status}). Проверь, что файл chat-background.mjs лежит в netlify/functions` });
-  } catch (e) {
-    await db().setJSON(`job:${jobId}`, { email, status: 'error', error: 'не удалось запустить фоновую функцию: ' + e.message });
+    await startChat(req, { jobId, email, model, messages });
+  } catch {
+    await db().setJSON(`job:${jobId}`, { email, status: 'error', error: 'Не удалось запустить обработку запроса' });
   }
   return json(200, { jobId });
 }
@@ -112,7 +113,7 @@ async function job(req) {
   return json(200, { status: j.status, reply: j.reply, error: j.error });
 }
 
-// CODE_LIST в настройках Netlify, например: {"STARTER-7F3K":"1:m","PRO-9QX2":"2:w"}
+// CODE_LIST задаётся на сервере в формате {"КОД":"1:m"}.
 async function code(req) {
   const email = await userOf(req);
   if (!email) return json(401, { error: 'Нужен вход' });
@@ -275,12 +276,11 @@ async function agentReport(req) {
   return json(200, { ok: true });
 }
 
-export default async (req) => {
-  const path = new URL(req.url).pathname;
+export async function handleApi(req, path, startChat = startNetlifyChat) {
   try {
     if (path === '/api/auth') return await auth(req);
     if (path === '/api/me') return await me(req);
-    if (path === '/api/chat') return await chatStart(req);
+    if (path === '/api/chat') return await chatStart(req, startChat);
     if (path === '/api/job') return await job(req);
     if (path === '/api/code') return await code(req);
     if (path === '/api/tg') return req.method === 'GET' ? await tgGet(req) : await tgSave(req);
@@ -296,6 +296,10 @@ export default async (req) => {
     if (path === '/api/task') return await taskGet(req);
     return json(404, { error: 'Нет такого адреса' });
   } catch (e) {
-    return json(500, { error: 'Ошибка сервера: ' + e.message });
+    if (e instanceof StorageConfigurationError) return json(503, { error: e.message });
+    console.error('Kiony Code API:', path, e.name);
+    return json(500, { error: 'Ошибка сервера' });
   }
-};
+}
+
+export default req => handleApi(req, new URL(req.url).pathname);

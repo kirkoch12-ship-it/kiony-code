@@ -1,4 +1,4 @@
-import { getStore } from '@netlify/blobs';
+import { db } from '../../lib/store.mjs';
 
 // Те же лимиты и цены, что в api.mjs
 const PLANS = [
@@ -19,13 +19,12 @@ const MODELS = {
   'gpt-6-2-sol':                 { name: 'GPT-6.2 Sol',         provider: 'comet', cost: 6,    caps: [2, 5, 10, 20] },
 };
 
-// Адреса и ключи берутся из настроек Netlify (Environment variables), в коде их нет
+// Адреса и ключи берутся из серверных переменных окружения.
 const PROVIDERS = {
   comet:   { base: () => 'https://api.cometapi.com/v1', key: () => process.env.COMETAPI_KEY },
   coarena: { base: () => process.env.COARENA_URL,       key: () => process.env.COARENA_KEY },
 };
 
-const db = () => getStore('kiony-code');
 const day = () => new Date().toISOString().slice(0, 10);
 const effective = u => (u && u.plan > 0 && Date.now() < u.until)
   ? { plan: u.plan, per: u.per }
@@ -35,8 +34,14 @@ const costOf = (id, tokens) => MODELS[id].cost * tokens / 1e6;
 export default async (req) => {
   const { jobId, token, model, messages } = await req.json();
   const email = token ? ((await db().get(`s:${token}`)) || (await db().get(`agent:${token}`))) : null;
+  if (!email) return;
+  const job = await db().get(`job:${jobId}`, { type: 'json' });
+  if (job?.email !== email || job.status !== 'pending') return;
+  await runChat({ jobId, email, model, messages });
+};
+
+export async function runChat({ jobId, email, model, messages }) {
   const put = o => db().setJSON(`job:${jobId}`, { email, ...o });
-  if (!email) return put({ status: 'error', error: 'Сессия истекла, войди заново' });
 
   const key = `use:${email}:${day()}`;
   let reserved = false, u = null, estC = 0;
@@ -104,4 +109,4 @@ export default async (req) => {
     }
     await put({ status: 'error', error: e.message });
   }
-};
+}
