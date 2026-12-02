@@ -196,10 +196,11 @@ async function call(path, body) {
 function renderHead() {
   if (!st) return;
   const u = st.usage, l = st.limits;
-  $('#h1').textContent = `${st.planName} · ${model}`;
+  const modelName = st.models.find(m => m.id === model)?.name || model;
+  $('#h1').textContent = `${st.planName} · ${modelName}`;
   $('#h2').textContent = st.email;
   $('#h3').textContent = `запросы ${u.r}/${l.req} · токены ${u.t}/${l.tok} · $${u.c.toFixed(4)}/${l.bud} в день`;
-  $('#stL').textContent = `план ${st.planName} · ${model}`;
+  $('#stL').textContent = `план ${st.planName} · ${modelName}`;
 }
 
 function clearChat() {
