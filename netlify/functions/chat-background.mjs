@@ -61,9 +61,6 @@ export async function runChat({ jobId, email, model, messages }) {
   const keys = dailyUsageKeys(email);
 
   try {
-    if (model === 'doubao-seed-2-0-mini-260215') {
-      throw new Error('CometAPI снял Doubao Seed 2.0 Mini. Выбери Doubao Seed 2.1 Turbo в /models');
-    }
     const selected = typeof model === 'string' && Object.hasOwn(MODELS, model) ? MODELS[model] : undefined;
     if (!selected) throw new Error('Такой модели нет');
     const { plan: tier, per: period } = effective(await store.get(`u:${email}`, { type: 'json' }));
