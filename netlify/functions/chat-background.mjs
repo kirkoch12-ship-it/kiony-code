@@ -16,7 +16,7 @@ const MODELS = {
   'gpt-6-luna':                  { name: 'GPT-6 Luna',          provider: 'coarena', cost: 0,    caps: [15, 15, 20, 25] },
   'claude-haiku-5-5':            { name: 'Claude Haiku 5.5',    provider: 'comet',   cost: 0.1,  caps: [3, 25, 40, 55] },
   'doubao-seed-2-0-mini-260215': { name: 'Doubao-Seed-2.0',     provider: 'comet',   cost: 0.03, caps: [8, 12, 16, 24] },
-  'gpt-6-2-sol':                 { name: 'GPT-6.2 Sol',         provider: 'comet', cost: 6,    caps: [2, 5, 10, 20] },
+  'gpt-6-2-sol':                 { name: 'GPT-6.2 Sol',         provider: 'comet',   upstream: 'gpt-6.2-sol', cost: 6, caps: [2, 5, 10, 20] },
 };
 
 // Адреса и ключи берутся из серверных переменных окружения.
