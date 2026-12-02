@@ -355,7 +355,7 @@ async function command(line) {
   if (c === '/settings') return openSettings();
   if (c === '/limits') {
     const l = st.limits, u = st.usage;
-    return say('sys', `План ${st.planName}: запросы ${u.r}/${l.req}, токены ${u.t}/${l.tok}, расход $${u.c.toFixed(5)}/${l.bud} в день. Сообщение до ${l.inTok} токенов, ответ до ${l.maxTok}.`);
+    return say('sys', `План ${st.planName}: запросы ${u.r}/${l.req}, токены ${u.t}/${l.tok}, расход $${u.c.toFixed(5)}/${l.bud} в день. Сообщение до ${l.inTok} токенов. Ответ до ${l.maxTok} токенов в пределах дневного остатка.`);
   }
   if (c === '/model') {
     const m = st.models.find(x => x.id === arg);
@@ -451,13 +451,16 @@ async function run(text) {
       if (stopReq) throw new Error('остановлено');
       res = await call('/job?id=' + encodeURIComponent(jobId));
       if (res.status !== 'pending') break;
-      if (Date.now() - t0 > 120000) throw new Error('модель не ответила за 2 минуты. Выбери другую: /models');
+      if (Date.now() - t0 > 170000) throw new Error('истекло время ожидания ответа. Выбери другую модель: /models');
     }
     if (res.status === 'error') throw new Error(res.error);
     hist.push({ role: 'assistant', content: res.reply });
     saveChat();
     sp.remove();
     say('bot', res.reply);
+    if (res.limit === 'tokens') say('hint', 'Ответ остановлен на доступном остатке токенов на сегодня.');
+    if (res.limit === 'budget') say('hint', 'Ответ остановлен на доступном денежном остатке на сегодня.');
+    if (res.limit === 'response') say('hint', 'Достигнут предел длины ответа.');
     st = await call('/me');
     renderHead();
   } catch (e) {
@@ -467,7 +470,7 @@ async function run(text) {
     if (e.message === 'остановлено') say('sys', 'Остановлено. Можно писать дальше.');
     else {
       say('err', 'Ошибка: ' + e.message);
-      if (/endpoint|unavailable|closed|недоступ|2 минуты/i.test(e.message)) say('hint', 'Эта модель сейчас недоступна или отвечает слишком долго. Выбери другую: /models');
+      if (/endpoint|unavailable|closed|недоступ|время ожидания/i.test(e.message)) say('hint', 'Эта модель сейчас недоступна или отвечает слишком долго. Выбери другую: /models');
     }
   } finally { clearInterval(tick); document.getElementById('stopLine')?.remove(); }
 }

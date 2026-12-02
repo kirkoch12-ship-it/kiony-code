@@ -1,35 +1,21 @@
 import crypto from 'node:crypto';
 import { MODELS } from '../../lib/models.mjs';
+import { PLANS, effective } from '../../lib/plans.mjs';
+import { dailyUsage } from '../../lib/quota.mjs';
 import { db, StorageConfigurationError } from '../../lib/store.mjs';
-
-// Лимиты такие же, как в Kiony AI. Счётчики у Kiony Code свои.
-const PLANS = [
-  { name: 'Free',    pr: { m: 0,  w: 0 },   bud: { m: 0.008, w: 0.008 }, req: 20,  tok: 20000,  inTok: 500,  maxTok: 512 },
-  { name: 'Starter', pr: { m: 2,  w: 0.8 }, bud: { m: 0.02,  w: 0.035 }, req: 60,  tok: 100000, inTok: 1500, maxTok: 1024 },
-  { name: 'Pro',     pr: { m: 4,  w: 1.7 }, bud: { m: 0.04,  w: 0.07 },  req: 120, tok: 200000, inTok: 3000, maxTok: 2048 },
-  { name: 'Ultra',   pr: { m: 10, w: 3.5 }, bud: { m: 0.1,   w: 0.15 },  req: 250, tok: 500000, inTok: 8000, maxTok: 4096 },
-];
 
 export const config = { path: '/api/*' };
 
 const json = (status, body) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
-const day = () => new Date().toISOString().slice(0, 10);
 const hashPw = (pw, salt) => crypto.scryptSync(pw, salt, 32).toString('hex');
 const loadUser = email => db().get(`u:${email}`, { type: 'json' });
 const saveUser = (email, u) => db().setJSON(`u:${email}`, u);
-const usageOf = async email => (await db().get(`use:${email}:${day()}`, { type: 'json' })) || { r: 0, t: 0, c: 0, m: {} };
 
 const tokenOf = req => (req.headers.get('authorization') || '').replace(/^Bearer /, '');
 async function userOf(req) {
   const token = tokenOf(req);
   if (!token) return null;
   return (await db().get(`s:${token}`)) || (await db().get(`agent:${token}`));
-}
-
-function effective(u) {
-  return u && u.plan > 0 && Date.now() < u.until
-    ? { plan: u.plan, per: u.per, until: u.until }
-    : { plan: 0, per: 'm', until: 0 };
 }
 
 async function auth(req) {
@@ -64,7 +50,7 @@ async function me(req) {
     per,
     until,
     limits: { req: p.req, tok: p.tok, bud: p.bud[per], inTok: p.inTok, maxTok: p.maxTok },
-    usage: await usageOf(email),
+    usage: await dailyUsage(email),
     models: Object.entries(MODELS).map(([id, m]) => ({ id, name: m.name, cap: m.caps[plan] || 0 })),
     plans: PLANS.map(x => ({ name: x.name, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m })),
   });
@@ -102,7 +88,7 @@ async function job(req) {
   const id = new URL(req.url).searchParams.get('id') || '';
   const j = await db().get(`job:${id}`, { type: 'json' });
   if (!j || j.email !== email) return json(404, { error: 'Нет такого ответа' });
-  return json(200, { status: j.status, reply: j.reply, error: j.error });
+  return json(200, { status: j.status, reply: j.reply, error: j.error, limit: j.limit });
 }
 
 // CODE_LIST задаётся на сервере в формате {"КОД":"1:m"}.

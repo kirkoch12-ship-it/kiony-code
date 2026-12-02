@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@netlify/blobs": "^8.0.0",
+    "@netlify/blobs": "^11.1.12",
     "@vercel/functions": "^3.12.0"
   }
 }
