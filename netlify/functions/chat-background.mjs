@@ -1,3 +1,4 @@
+import { MODELS } from '../../lib/models.mjs';
 import { db } from '../../lib/store.mjs';
 
 // Те же лимиты и цены, что в api.mjs
@@ -7,17 +8,6 @@ const PLANS = [
   { name: 'Pro',     pr: { m: 4,  w: 1.7 }, bud: { m: 0.04,  w: 0.07 },  req: 120, tok: 200000, inTok: 3000, maxTok: 2048 },
   { name: 'Ultra',   pr: { m: 10, w: 3.5 }, bud: { m: 0.1,   w: 0.15 },  req: 250, tok: 500000, inTok: 8000, maxTok: 4096 },
 ];
-
-// provider: какой сервис вызывать. upstream: точное имя модели у провайдера, если оно отличается.
-// cost: $ за 1 млн токенов (для coarena берём большую из цен in/out — с запасом).
-const MODELS = {
-  'gemini-3-8-flash':            { name: 'Gemini 3.8 Flash',    provider: 'coarena', cost: 0,    caps: [15, 15, 20, 25] },
-  'deepseek-v4-1-flash-1017':    { name: 'DeepSeek V4.1 Flash', provider: 'coarena', cost: 0,    caps: [15, 15, 20, 25] },
-  'gpt-6-luna':                  { name: 'GPT-6 Luna',          provider: 'coarena', cost: 0,    caps: [15, 15, 20, 25] },
-  'claude-haiku-5-5':            { name: 'Claude Haiku 5.5',    provider: 'comet',   cost: 0.1,  caps: [3, 25, 40, 55] },
-  'doubao-seed-2-0-mini-260215': { name: 'Doubao-Seed-2.0',     provider: 'comet',   cost: 0.03, caps: [8, 12, 16, 24] },
-  'gpt-6-2-sol':                 { name: 'GPT-6.2 Sol',         provider: 'comet',   upstream: 'gpt-6.2-sol', cost: 6, caps: [2, 5, 10, 20] },
-};
 
 // Адреса и ключи берутся из серверных переменных окружения.
 const PROVIDERS = {

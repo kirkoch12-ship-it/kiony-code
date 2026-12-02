@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { MODELS } from '../../lib/models.mjs';
 import { db, StorageConfigurationError } from '../../lib/store.mjs';
 
 // Лимиты такие же, как в Kiony AI. Счётчики у Kiony Code свои.
@@ -8,15 +9,6 @@ const PLANS = [
   { name: 'Pro',     pr: { m: 4,  w: 1.7 }, bud: { m: 0.04,  w: 0.07 },  req: 120, tok: 200000, inTok: 3000, maxTok: 2048 },
   { name: 'Ultra',   pr: { m: 10, w: 3.5 }, bud: { m: 0.1,   w: 0.15 },  req: 250, tok: 500000, inTok: 8000, maxTok: 4096 },
 ];
-
-const MODELS = {
-  'gemini-3-8-flash':            { name: 'Gemini 3.8 Flash',    cost: 0,    caps: [15, 15, 20, 25] },
-  'deepseek-v4-1-flash-1017':    { name: 'DeepSeek V4.1 Flash', cost: 0,    caps: [15, 15, 20, 25] },
-  'gpt-6-luna':                  { name: 'GPT-6 Luna',          cost: 0,    caps: [15, 15, 20, 25] },
-  'claude-haiku-5-5':            { name: 'Claude Haiku 5.5',    cost: 0.1,  caps: [3, 25, 40, 55] },
-  'doubao-seed-2-0-mini-260215': { name: 'Doubao-Seed-2.0',     cost: 0.03, caps: [8, 12, 16, 24] },
-  'gpt-6-2-sol':                 { name: 'GPT-6.2 Sol',         cost: 6,    caps: [2, 5, 10, 20] },
-};
 
 export const config = { path: '/api/*' };
 
