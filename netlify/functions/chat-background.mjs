@@ -78,10 +78,11 @@ export async function runChat({ jobId, email, model, messages }) {
     const reservation = await reserveQuota(store, keys, { jobId, modelId: model, model: selected, plan, period, cap, inputTokens });
     if (!reservation) return;
 
+    const outputLimitParam = selected.outputLimitParam || 'max_tokens';
     const response = await fetch(base.replace(/\/+$/, '') + '/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({ model: selected.upstream || model, messages: prepared, max_tokens: reservation.maxOutput }),
+      body: JSON.stringify({ model: selected.upstream || model, messages: prepared, [outputLimitParam]: reservation.maxOutput }),
       signal: AbortSignal.timeout(150000),
     });
     const result = await response.json().catch(() => ({}));
