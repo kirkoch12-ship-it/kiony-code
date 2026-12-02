@@ -10,12 +10,12 @@ const PLANS = [
 ];
 
 const MODELS = {
-  'gpt-oss-20b-free':            { name: 'gpt-oss-20b (free)', cost: 0, caps: [15, 15, 20, 25] },
-  'gpt-6-2-sol':                 { name: 'GPT-6.2 Sol', cost: 6, caps: [2, 5, 10, 20] },
-  'doubao-seed-2-0-mini-260215': { name: 'Doubao-Seed-2.0', cost: 0.03, caps: [8, 12, 16, 24] },
-  'claude-haiku-5-5':            { name: 'Claude Haiku 5.5', cost: 0.1,  caps: [3, 25, 40, 55] },
-  'gpt-6-luna':                  { name: 'GPT-6 Luna',       cost: 0.1,  caps: [3, 25, 40, 55] },
-  'gemini-4-argon':              { name: 'Gemini 4 Argon',   cost: 2,    caps: [5, 10, 20, 40] },
+  'gemini-3-8-flash':            { name: 'Gemini 3.8 Flash',    cost: 0,    caps: [15, 15, 20, 25] },
+  'deepseek-v4-1-flash-1017':    { name: 'DeepSeek V4.1 Flash', cost: 0,    caps: [15, 15, 20, 25] },
+  'gpt-6-luna':                  { name: 'GPT-6 Luna',          cost: 0,    caps: [15, 15, 20, 25] },
+  'claude-haiku-5-5':            { name: 'Claude Haiku 5.5',    cost: 0.1,  caps: [3, 25, 40, 55] },
+  'doubao-seed-2-0-mini-260215': { name: 'Doubao-Seed-2.0',     cost: 0.03, caps: [8, 12, 16, 24] },
+  'gpt-6-2-sol':                 { name: 'GPT-6.2 Sol',         cost: 6,    caps: [2, 5, 10, 20] },
 };
 
 export const config = { path: '/api/*' };
