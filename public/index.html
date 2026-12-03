@@ -463,8 +463,6 @@ async function run(text) {
     if (res.limit === 'tokens') say('hint', 'Ответ остановлен на доступном остатке токенов на сегодня.');
     if (res.limit === 'budget') say('hint', 'Ответ остановлен на доступном денежном остатке на сегодня.');
     if (res.limit === 'response') say('hint', 'Достигнут предел длины ответа.');
-    st = await call('/me');
-    renderHead();
   } catch (e) {
     hist.pop();
     saveChat();
@@ -474,7 +472,16 @@ async function run(text) {
       say('err', 'Ошибка: ' + e.message);
       if (/endpoint|unavailable|closed|недоступ|время ожидания/i.test(e.message)) say('hint', 'Можно выбрать другую модель: /models');
     }
-  } finally { clearInterval(tick); document.getElementById('stopLine')?.remove(); }
+  } finally {
+    clearInterval(tick);
+    document.getElementById('stopLine')?.remove();
+    try {
+      st = await call('/me');
+      renderHead();
+    } catch {
+      say('hint', 'Не удалось обновить счётчики. Посмотри остаток через /limits.');
+    }
+  }
 }
 
 $('#mask').onclick = e => { if (e.target.id === 'mask') closeM(); };

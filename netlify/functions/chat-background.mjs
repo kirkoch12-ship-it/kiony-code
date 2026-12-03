@@ -135,7 +135,7 @@ export async function runChat({ jobId, email, model, messages }) {
     const reply = choice?.message?.content;
     const limit = ['length', 'max_tokens'].includes(choice?.finish_reason) ? reservation.limit : undefined;
     if (typeof reply !== 'string' || !reply.trim()) {
-      throw new Error(limit ? 'Модель израсходовала доступные токены до начала ответа. Попробуй более короткую задачу' : 'Модель не вернула текст ответа');
+      throw new Error(limit ? 'Лимит генерации исчерпан. Модель не вернула текст, расход учтён. Попробуй попросить первую часть отдельно.' : 'Модель не вернула текст ответа');
     }
     await put({ status: 'done', reply, limit });
   } catch (error) {
