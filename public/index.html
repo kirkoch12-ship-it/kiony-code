@@ -31,6 +31,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .msg.hint{color:#e0a458;font-size:13px}
 .msg.limit-warning{display:flex;align-items:flex-start;gap:8px;padding:9px 10px;border:1px solid #84651f;border-radius:8px;background:#342a13;color:#ffe29a;font-size:13px}
 .limit-warning-content{min-width:0}
+.limit-warning-content strong{display:block;margin-bottom:4px}
 .limit-warning-cta{display:block;margin-top:8px;padding:5px 9px;background:#ffe29a;color:#29200e;border:1px solid #ffe29a;border-radius:5px;font:inherit;font-weight:bold}
 .limit-warning-icon{flex:none;font-size:16px;line-height:1.2}
 .msg.think{color:#d97757}
@@ -110,12 +111,12 @@ const LOG = { chat: [], agent: [] };
 const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
 function drawLine(m) {
   const d = el('div', 'msg ' + m.cls, m.img ? null : m.text);
-  if (m.cls.startsWith('limit-warning')) {
+  if (m.cls === 'limit-warning') {
     const icon = el('span', 'limit-warning-icon', '⚠︎');
     icon.setAttribute('aria-hidden', 'true');
     const content = el('div', 'limit-warning-content', m.text);
-    if (m.cls === 'limit-warning limit-offer' && st && st.planName !== 'Ultra') {
-      content.appendChild(el('div', null, 'На старших тарифах больше запросов и токенов, выше дневной бюджет и длиннее ответы.'));
+    if (m.offer && st && st.planName !== 'Ultra') {
+      content.prepend(el('strong', null, m.offer));
       const button = el('button', 'limit-warning-cta', 'Посмотреть платные тарифы');
       button.type = 'button';
       button.onclick = openPlans;
@@ -127,9 +128,10 @@ function drawLine(m) {
   $('#log').appendChild(d);
 }
 function draw() { $('#log').innerHTML = ''; LOG[view].forEach(drawLine); $('#log').scrollTop = 1e9; }
-const say = (cls, text, v = view) => {
-  LOG[v].push({ cls, text });
-  if (v === view) { drawLine({ cls, text }); $('#log').scrollTop = 1e9; }
+const say = (cls, text, v = view, offer) => {
+  const line = { cls, text, offer };
+  LOG[v].push(line);
+  if (v === view) { drawLine(line); $('#log').scrollTop = 1e9; }
 };
 
 // Сохранённые чаты (в браузере, отдельно для каждого аккаунта). Free — 3 последних, платные — до 100.
@@ -447,11 +449,26 @@ async function command(line) {
 
 const dailyLimitHelp = 'Текущий лимит обновится на следующий день.';
 
-function limitErrorHelp(message) {
-  if (/^(Дневного бюджета|Дневного остатка токенов|Лимит запросов на сегодня исчерпан)/.test(message)) return dailyLimitHelp;
-  if (/лимит \d+ в день исчерпан$/.test(message)) return 'Дневной лимит этой модели обновится на следующий день. В тарифах можно сравнить общие лимиты.';
-  if (/^(Лимит генерации исчерпан|Сообщение длиннее)/.test(message)) return 'Разбей задачу на части.';
-  if (/^(Дневной лимит приостановлен|Провайдер превысил выделенный лимит)/.test(message)) return 'Расход провайдера вышел за выделенный лимит. Дождись обновления дневных лимитов.';
+const planOffers = {
+  budget: 'Повысьте тарифный план для увеличения дневного бюджета',
+  tokens: 'Повысьте тарифный план, чтобы получить больше токенов в день',
+  requests: 'Повысьте тарифный план, чтобы отправлять больше запросов в день',
+  response: 'Повысьте тарифный план для более длинных ответов',
+  input: 'Повысьте тарифный план, чтобы отправлять более длинные сообщения',
+};
+
+function showLimitWarning(text, limit) {
+  say('limit-warning', text, view, planOffers[limit]);
+}
+
+function showLimitErrorHelp(message) {
+  if (message.startsWith('Дневного бюджета')) showLimitWarning(dailyLimitHelp, 'budget');
+  else if (message.startsWith('Дневного остатка токенов')) showLimitWarning(dailyLimitHelp, 'tokens');
+  else if (message.startsWith('Лимит запросов на сегодня исчерпан')) showLimitWarning(dailyLimitHelp, 'requests');
+  else if (/лимит \d+ в день исчерпан$/.test(message)) showLimitWarning('Дневной лимит этой модели обновится на следующий день.');
+  else if (message.startsWith('Лимит генерации исчерпан')) showLimitWarning('Разбей задачу на части.');
+  else if (message.startsWith('Сообщение длиннее')) showLimitWarning('Разбей задачу на части.', 'input');
+  else if (/^(Дневной лимит приостановлен|Провайдер превысил выделенный лимит)/.test(message)) showLimitWarning('Расход провайдера вышел за выделенный лимит. Дождись обновления дневных лимитов.');
 }
 
 async function run(text) {
@@ -486,9 +503,9 @@ async function run(text) {
     saveChat();
     sp.remove();
     say('bot', res.reply);
-    if (res.limit === 'tokens') say('limit-warning limit-offer', 'Ответ остановлен на доступном остатке токенов на сегодня. ' + dailyLimitHelp);
-    if (res.limit === 'budget') say('limit-warning limit-offer', 'Ответ остановлен на доступном денежном остатке на сегодня. ' + dailyLimitHelp);
-    if (res.limit === 'response') say('limit-warning limit-offer', 'Достигнут предел длины ответа. Попроси продолжить с места остановки.');
+    if (res.limit === 'tokens') showLimitWarning('Ответ остановлен на доступном остатке токенов на сегодня. ' + dailyLimitHelp, 'tokens');
+    if (res.limit === 'budget') showLimitWarning('Ответ остановлен на доступном денежном остатке на сегодня. ' + dailyLimitHelp, 'budget');
+    if (res.limit === 'response') showLimitWarning('Достигнут предел длины ответа. Попроси продолжить с места остановки.', 'response');
   } catch (e) {
     hist.pop();
     saveChat();
@@ -496,8 +513,7 @@ async function run(text) {
     if (e.message === 'остановлено') say('sys', 'Остановлено. Можно писать дальше.');
     else {
       say('err', 'Ошибка: ' + e.message);
-      const help = limitErrorHelp(e.message);
-      if (help) say(help === dailyLimitHelp || /^Сообщение длиннее/.test(e.message) ? 'limit-warning limit-offer' : 'limit-warning', help);
+      showLimitErrorHelp(e.message);
       if (/endpoint|unavailable|closed|недоступ|время ожидания/i.test(e.message)) say('hint', 'Можно выбрать другую модель: /models');
     }
   } finally {
