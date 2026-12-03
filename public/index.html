@@ -46,6 +46,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .tbtn{display:block;width:100%;background:none;color:#ddd;border:1px solid #3a3a3a;text-align:left;margin:5px 0;padding:9px}
 .tbtn:hover{border-color:#d97757}
 .tbtn:disabled{opacity:.4}
+.model-description{display:block;margin-top:4px;color:#aaa;font-size:.9em;line-height:1.35}
 .hintp{color:#8a8a8a;font-size:13px;margin-top:10px}
 </style>
 </head>
@@ -230,6 +231,7 @@ function openModels() {
   modal(`Модели · план ${st.planName}`, box => {
     st.models.forEach(m => {
       const b = el('button', 'tbtn', `${m.id === model ? '● ' : '   '}${m.name}  —  ${m.cap ? 'лимит ' + m.cap + ' в день' : 'недоступна на плане'}`);
+      if (m.description) b.appendChild(el('span', 'model-description', m.description));
       b.disabled = !m.cap;
       b.onclick = () => { model = m.id; closeM(); renderHead(); say('sys', 'Модель: ' + m.name); };
       box.append(b);

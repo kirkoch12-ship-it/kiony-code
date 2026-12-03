@@ -6,6 +6,7 @@ import { db } from '../../lib/store.mjs';
 const PROVIDERS = {
   comet:   { base: () => 'https://api.cometapi.com/v1', key: () => process.env.COMETAPI_KEY },
   coarena: { base: () => process.env.COARENA_URL,       key: () => process.env.COARENA_KEY },
+  gateway: { base: () => 'https://ai-gateway.vercel.sh/v1', key: () => process.env.AI_GATEWAY_API_KEY },
 };
 const REJECTION_STATUSES = new Set([401, 402, 403, 404, 413, 429]);
 
@@ -30,13 +31,18 @@ function tokenCount(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+function ratesFor(model, inputTokens) {
+  return model.priceTiers?.find(tier => inputTokens >= tier.minInput) || model;
+}
+
 function reportedUsage(usage, model) {
   const input = tokenCount(usage?.prompt_tokens);
   const output = tokenCount(usage?.completion_tokens);
   const total = tokenCount(usage?.total_tokens);
   if (input === undefined || output === undefined) return { tokens: total, inputTokens: input, outputTokens: output };
   const tokens = Math.max(total ?? 0, input + output);
-  const nanos = model ? input * model.input + (tokens - input) * model.output : undefined;
+  const rates = model && ratesFor(model, input);
+  const nanos = rates ? input * rates.input + (tokens - input) * rates.output : undefined;
   return { tokens, outputTokens: tokens - input, nanos };
 }
 
@@ -79,12 +85,17 @@ export async function runChat({ jobId, email, model, messages }) {
 
     const provider = PROVIDERS[selected.provider];
     const base = provider.base(), apiKey = provider.key();
+    if (selected.provider === 'gateway' && !apiKey) throw new Error('Модель недоступна до подключения Vercel AI Gateway в настройках сайта');
     if (!base || !apiKey) throw new Error(`Не настроен адрес или ключ провайдера ${selected.provider} в настройках сайта`);
 
     const prepared = prepareMessages(messages, plan.inTok);
     // Bytes bound byte-level tokenization. The extra allowance covers chat framing.
     const inputTokens = prepared.reduce((tokens, m) => tokens + Buffer.byteLength(m.content) + 16, 32);
-    const reservation = await reserveQuota(store, keys, { jobId, modelId: model, model: selected, plan, period, cap, inputTokens });
+    const rates = ratesFor(selected, inputTokens);
+    const reservation = await reserveQuota(store, keys, {
+      jobId, modelId: model, model: { name: selected.name, input: rates.input, output: rates.output },
+      plan, period, cap, inputTokens,
+    });
     if (!reservation) return;
 
     const requestedModel = selected.upstream || model;

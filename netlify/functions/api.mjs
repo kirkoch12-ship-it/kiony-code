@@ -52,7 +52,7 @@ async function me(req) {
     until,
     limits: { req: p.req, tok: p.tok, bud: p.bud[per], inTok: p.inTok, maxTok: p.maxTok },
     usage: await dailyUsage(email),
-    models: modelsByPrice.map(([id, m]) => ({ id, name: m.name, cap: m.caps[plan] || 0 })),
+    models: modelsByPrice.map(([id, m]) => ({ id, name: m.name, description: m.description, cap: m.caps[plan] || 0 })),
     plans: PLANS.map(x => ({ name: x.name, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m })),
   });
 }
