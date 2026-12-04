@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { MODELS } from '../../lib/models.mjs';
-import { PLANS, effective } from '../../lib/plans.mjs';
+import { FREE_MODEL_LIMITS, PLANS, effective } from '../../lib/plans.mjs';
 import { dailyUsage } from '../../lib/quota.mjs';
 import { db, StorageConfigurationError } from '../../lib/store.mjs';
 
@@ -45,14 +45,21 @@ async function me(req) {
   if (!email) return json(401, { error: 'Нужен вход' });
   const { plan, per, until } = effective(await loadUser(email));
   const p = PLANS[plan];
+  const freeLimits = FREE_MODEL_LIMITS[plan];
+  const [usage, freeUsage] = await Promise.all([dailyUsage(email), dailyUsage(email, true)]);
   return json(200, {
     email,
     planName: p.name,
     per,
     until,
     limits: { req: p.req, tok: p.tok, bud: p.bud[per], inTok: p.inTok, maxTok: p.maxTok },
-    usage: await dailyUsage(email),
-    models: modelsByPrice.map(([id, m]) => ({ id, name: m.name, description: m.description, cap: m.caps[plan] || 0 })),
+    usage,
+    freeLimits,
+    freeUsage: { r: freeUsage.r, t: freeUsage.t },
+    models: modelsByPrice.map(([id, m]) => ({
+      id, name: m.name, description: m.description, free: Boolean(m.free),
+      cap: m.free ? freeLimits.req : m.caps[plan] || 0,
+    })),
     plans: PLANS.map(x => ({ name: x.name, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m })),
   });
 }

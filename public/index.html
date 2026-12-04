@@ -52,6 +52,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .tbtn:hover{border-color:#d97757}
 .tbtn:disabled{opacity:.4}
 .model-description{display:block;margin-top:4px;color:#aaa;font-size:.9em;line-height:1.35}
+.model-free{display:inline-block;margin-left:8px;padding:1px 6px;border-radius:5px;background:#173a28;color:#8ce4aa;font-weight:bold}
 .hintp{color:#8a8a8a;font-size:13px;margin-top:10px}
 </style>
 </head>
@@ -83,6 +84,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
     <div id="h1" class="s"></div>
     <div id="h2" class="s"></div>
     <div id="h3" class="s"></div>
+    <div id="h4" class="s" hidden></div>
   </div>
 </div>
 
@@ -219,7 +221,9 @@ function renderHead() {
   const modelName = st.models.find(m => m.id === model)?.name || model;
   $('#h1').textContent = `${st.planName} · ${modelName}`;
   $('#h2').textContent = st.email;
-  $('#h3').textContent = `запросы ${u.r}/${l.req} · токены ${u.t}/${l.tok} · $${u.c.toFixed(4)}/${l.bud} в день`;
+  $('#h3').textContent = `Остальные модели · запросы ${u.r}/${l.req} · токены ${u.t}/${l.tok} · $${u.c.toFixed(4)}/${l.bud} в день`;
+  $('#h4').hidden = !st.freeLimits;
+  if (st.freeLimits) $('#h4').textContent = freeUsageLine();
   $('#stL').textContent = `план ${st.planName} · ${modelName}`;
 }
 
@@ -249,7 +253,9 @@ function modal(title, build) {
 function openModels() {
   modal(`Модели · план ${st.planName}`, box => {
     st.models.forEach(m => {
-      const b = el('button', 'tbtn', `${m.id === model ? '● ' : '   '}${m.name}  —  ${m.cap ? 'лимит ' + m.cap + ' в день' : 'недоступна на плане'}`);
+      const b = el('button', 'tbtn', `${m.id === model ? '● ' : '   '}${m.name}`);
+      if (m.free) b.append(el('span', 'model-free', 'Free'), ' · общая квота');
+      else b.append(m.cap ? `  —  лимит ${m.cap} в день` : '  —  недоступна на плане');
       if (m.description) b.appendChild(el('span', 'model-description', m.description));
       b.disabled = !m.cap;
       b.onclick = () => { model = m.id; closeM(); renderHead(); say('sys', 'Модель: ' + m.name); };
@@ -367,6 +373,11 @@ async function pollTask(id, want) {
   return null;
 }
 
+function freeUsageLine() {
+  const { freeUsage: u, freeLimits: l } = st;
+  return `Модели Free · запросы ${u.r}/${l.req} · токены ${u.t}/${l.tok} в день`;
+}
+
 async function command(line) {
   const [c, ...r] = line.trim().split(/\s+/);
   const arg = r.join(' ');
@@ -375,8 +386,11 @@ async function command(line) {
   if (c === '/plans') return openPlans();
   if (c === '/settings') return openSettings();
   if (c === '/limits') {
+    await refresh();
     const l = st.limits, u = st.usage;
-    return say('sys', `План ${st.planName}: запросы ${u.r}/${l.req}, токены ${u.t}/${l.tok}, расход $${u.c.toFixed(5)}/${l.bud} в день. Сообщение до ${l.inTok} токенов. Ответ до ${l.maxTok} токенов в пределах дневного остатка.`);
+    const lines = [`Остальные модели · план ${st.planName} · запросы ${u.r}/${l.req}, токены ${u.t}/${l.tok}, расход $${u.c.toFixed(5)}/${l.bud} в день. Сообщение до ${l.inTok} токенов, ответ до ${l.maxTok}.`];
+    if (st.freeLimits) lines.push(`${freeUsageLine()}. Сообщение до ${st.freeLimits.inTok} токенов, ответ до ${st.freeLimits.maxTok}. Квота общая для моделей с меткой Free.`);
+    return say('sys', lines.join('\n'));
   }
   if (c === '/model') {
     const m = st.models.find(x => x.id === arg);

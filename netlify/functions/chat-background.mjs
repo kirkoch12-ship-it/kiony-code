@@ -1,5 +1,5 @@
 import { MODELS } from '../../lib/models.mjs';
-import { PLANS, effective } from '../../lib/plans.mjs';
+import { FREE_MODEL_LIMITS, PLANS, effective } from '../../lib/plans.mjs';
 import { dailyUsageKeys, reserveQuota, settleQuota } from '../../lib/quota.mjs';
 import { db } from '../../lib/store.mjs';
 
@@ -9,6 +9,16 @@ const PROVIDERS = {
   gateway: { base: () => 'https://ai-gateway.vercel.sh/v1', key: () => process.env.AI_GATEWAY_API_KEY },
 };
 const REJECTION_STATUSES = new Set([401, 402, 403, 404, 413, 429]);
+
+async function checkFreePricing(base, modelId) {
+  const response = await fetch(base + '/models', { cache: 'no-store', signal: AbortSignal.timeout(5000) }).catch(() => null);
+  const catalog = response?.ok ? await response.json().catch(() => null) : null;
+  const pricing = Array.isArray(catalog?.data) && catalog.data.find(model => model.id === modelId)?.pricing;
+  const isZero = rate => /^0(?:\.0+)?$/.test(String(rate));
+  if (!isZero(pricing?.input) || !isZero(pricing?.output) || pricing.input_tiers || pricing.output_tiers || pricing.varies_by_provider) {
+    throw new Error('Модель недоступна: не удалось подтвердить нулевую цену в Vercel AI Gateway');
+  }
+}
 
 function prepareMessages(messages, inputLimit) {
   const maxChars = inputLimit * 3;
@@ -73,14 +83,13 @@ export async function runChat({ jobId, email, model, messages }) {
   const jobKey = `job:${jobId}`;
   if (!await claimJob(store, jobKey, email)) return;
   const put = result => store.setJSON(jobKey, { email, ...result });
-  const keys = dailyUsageKeys(email);
-
   try {
     const selected = typeof model === 'string' && Object.hasOwn(MODELS, model) ? MODELS[model] : undefined;
     if (!selected) throw new Error('Такой модели нет');
     const { plan: tier, per: period } = effective(await store.get(`u:${email}`, { type: 'json' }));
-    const plan = PLANS[tier];
-    const cap = selected.caps[tier];
+    const keys = dailyUsageKeys(email, selected.free);
+    const plan = selected.free ? { ...FREE_MODEL_LIMITS[tier], bud: { m: 0, w: 0 } } : PLANS[tier];
+    const cap = selected.free ? plan.req : selected.caps[tier];
     if (!cap) throw new Error(`${selected.name} недоступна на плане ${plan.name}`);
 
     const provider = PROVIDERS[selected.provider];
@@ -91,6 +100,8 @@ export async function runChat({ jobId, email, model, messages }) {
     const prepared = prepareMessages(messages, plan.inTok);
     // Bytes bound byte-level tokenization. The extra allowance covers chat framing.
     const inputTokens = prepared.reduce((tokens, m) => tokens + Buffer.byteLength(m.content) + 16, 32);
+    const requestedModel = selected.upstream || model;
+    if (selected.free) await checkFreePricing(base, requestedModel);
     const rates = ratesFor(selected, inputTokens);
     const reservation = await reserveQuota(store, keys, {
       jobId, modelId: model, model: { name: selected.name, input: rates.input, output: rates.output },
@@ -98,7 +109,6 @@ export async function runChat({ jobId, email, model, messages }) {
     });
     if (!reservation) return;
 
-    const requestedModel = selected.upstream || model;
     const outputLimitParam = selected.outputLimitParam || 'max_tokens';
     const response = await fetch(base.replace(/\/+$/, '') + '/chat/completions', {
       method: 'POST',
