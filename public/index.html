@@ -53,12 +53,15 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .tbtn:disabled{opacity:.4}
 .model-description{display:block;margin-top:4px;color:#aaa;font-size:.9em;line-height:1.35}
 .model-free{display:inline-block;margin-left:8px;padding:1px 6px;border-radius:5px;background:#173a28;color:#8ce4aa;font-weight:bold}
-.model-group{margin-top:14px;--model-accent:#8ce4aa}
-.model-group.low{--model-accent:#f5d47d}
-.model-group.medium{--model-accent:#ffb477}
-.model-group.high{--model-accent:#ff9393}
-.model-group h4{margin:0 0 6px;color:var(--model-accent);font-size:13px}
-.model-group .tbtn{border-left:3px solid var(--model-accent)}
+.tier-free{--tier-accent:#8ce4aa}
+.tier-low{--tier-accent:#f5d47d}
+.tier-medium{--tier-accent:#ffb477}
+.tier-high{--tier-accent:#ff9393}
+.model-option{border-left:3px solid var(--tier-accent)}
+.model-option + .model-option{margin-top:5px}
+.model-option:hover{border-left-color:var(--tier-accent)}
+.row.plan-row{color:var(--tier-accent);display:flex;gap:8px}
+.plan-marker{color:#fff;flex:0 0 1em}
 #h4{color:#8ce4aa}
 .hintp{color:#8a8a8a;font-size:13px;margin-top:10px}
 </style>
@@ -259,37 +262,31 @@ function modal(title, build) {
 
 function openModels() {
   modal(`Модели · план ${st.planName}`, box => {
-    const groups = new Map([
-      ['free', 'Бесплатные'],
-      ['low', 'Бюджетные · до $0.20 за 1 млн токенов ответа'],
-      ['medium', 'Средняя цена · до $1 за 1 млн токенов ответа'],
-      ['high', 'Дорогие · от $1 за 1 млн токенов ответа'],
-    ]);
-    const sections = new Map();
     st.models.forEach(m => {
-      const group = m.free ? 'free' : m.outputPrice < 0.2 ? 'low' : m.outputPrice < 1 ? 'medium' : 'high';
-      if (!sections.has(group)) {
-        const section = el('section', 'model-group ' + group);
-        section.append(el('h4', null, groups.get(group)));
-        sections.set(group, section);
-        box.append(section);
-      }
-      const b = el('button', 'tbtn', `${m.id === model ? '● ' : '   '}${m.name}`);
+      const tier = m.free ? 'free' : m.outputPrice < 0.2 ? 'low' : m.outputPrice < 1 ? 'medium' : 'high';
+      const b = el('button', 'tbtn model-option tier-' + tier, `${m.id === model ? '● ' : ''}${m.name}`);
       if (m.free) b.append(el('span', 'model-free', 'Free'));
       else b.append(m.cap ? `  —  лимит ${m.cap} в день` : '  —  недоступна на плане');
       if (m.description) b.appendChild(el('span', 'model-description', m.description));
       b.disabled = !m.cap;
       b.onclick = () => { model = m.id; closeM(); renderHead(); say('sys', 'Модель: ' + m.name); };
-      sections.get(group).append(b);
+      box.append(b);
     });
   });
 }
 
 function openPlans() {
   modal('Тарифы', box => {
+    const tiers = { Free: 'free', Starter: 'low', Pro: 'medium', Ultra: 'high' };
     st.plans.forEach(p => {
-      box.append(el('div', 'row' + (p.name === st.planName ? ' on' : ''),
+      const active = p.name === st.planName;
+      const row = el('div', 'row plan-row tier-' + tiers[p.name]);
+      const marker = el('span', 'plan-marker', active ? '●' : '');
+      marker.setAttribute('aria-hidden', 'true');
+      if (active) row.setAttribute('aria-current', 'true');
+      row.append(marker, el('span', null,
         `${p.name}   $${p.m}/мес · $${p.w}/нед   запросов ${p.req}, токенов ${p.tok}, расход $${p.bud}/день`));
+      box.append(row);
     });
     box.append(el('div', 'hintp', 'Купить подписку: напиши @kionylixe в Telegram. После оплаты введи полученный код командой /code КОД.'));
   });
