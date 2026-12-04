@@ -30,6 +30,18 @@ function prepareMessages(messages, inputLimit, historyAsTranscript) {
   if (prepared.at(-1).content.length > maxChars) {
     throw new Error(`Сообщение длиннее ${inputLimit} токенов на твоём плане`);
   }
+  const latest = messages.at(-1);
+  const previous = messages.at(-2);
+  if (latest?.continuation === true && previous?.role === 'assistant') {
+    const goal = messages.slice(-12, -2).findLast(m => m?.role === 'user' && !m.continuation);
+    const request = prepared.at(-1).content;
+    const instruction = '\nПродолжи с последнего символа. Верни только продолжение, без повторов и нового открывающего блока кода. Если блок уже открыт, закрой его после завершения.\nКонец прошлого ответа:\n';
+    const prefix = `Запрос: ${request}\nИсходная задача: ${String(goal?.content ?? '').slice(0, Math.floor(maxChars / 5))}${instruction}`;
+    if (prefix.length < maxChars) {
+      const tail = String(previous.content ?? '').slice(-(maxChars - prefix.length));
+      return [{ role: 'user', content: prefix + tail }];
+    }
+  }
   let length = prepared.reduce((chars, m) => chars + m.content.length, 0);
   while (length > maxChars && prepared.length > 1) {
     length -= prepared.shift().content.length;
@@ -143,6 +155,10 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       current.role = 'user';
       current.content += '\n\nВложенный текстовый файл (JSON с именем и полным содержимым):\n' + JSON.stringify(attached)
         + '\n\nЕсли пользователь просит изменить файл, верни его полное обновлённое содержимое одним закрытым блоком кода. Сохрани имя файла. Не заменяй части файла многоточиями или заглушками.';
+    }
+    if (!attached && !messages.at(-1)?.continuation &&
+        /(?:файл|\bfile\b)/i.test(String(messages.at(-1)?.content ?? ''))) {
+      prepared.at(-1).content += '\nЕсли пользователь просит выдать готовый файл, верни полное содержимое в закрытом блоке кода. После языка укажи имя файла, например html index.html.';
     }
     // Bytes bound byte-level tokenization. The extra allowance covers chat framing.
     const inputTokens = prepared.reduce((tokens, m) => tokens + Buffer.byteLength(m.content) + 16, 32) + (attached?.type === 'image' ? IMAGE_TOKEN_RESERVE : 0);

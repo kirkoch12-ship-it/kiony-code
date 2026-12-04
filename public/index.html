@@ -182,7 +182,7 @@ const codeExtensions = {
 
 function addReplyDownloads(container, message) {
   if (message.limit) return;
-  const blocks = Array.from(message.text.matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n([\s\S]*?)^ {0,3}\1[ \t]*(?=\r?$)/gm));
+  const blocks = Array.from((message.fileText || message.text).matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n([\s\S]*?)^ {0,3}\1[ \t]*(?=\r?$)/gm));
   if (message.editName && blocks.length !== 1) return;
   let count = 0;
   for (const [, , info, content] of blocks) {
@@ -308,7 +308,7 @@ function openChat(x) {
   hist = x.msgs.slice(); curId = x.id; view = 'chat';
   LOG.chat = hist.map(h => h.img
     ? { cls: 'bot', img: h.img }
-    : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content, attachmentName: h.attachmentName, editName: h.editName, limit: h.limit });
+    : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content, attachmentName: h.attachmentName, editName: h.editName, limit: h.limit, fileText: h.fileText });
   draw();
   say('hint', `Открыт чат: ${x.title}`);
 }
@@ -704,11 +704,13 @@ async function run(text) {
     $('#in').value = text;
     return say('hint', 'Для картинки выбери модель с меткой «Картинки» в /models.');
   }
+  const previousReply = hist.at(-1);
+  const continuation = !attachment && previousReply?.role === 'assistant' && /^(продолж|допиши|continue\b)/i.test(text);
   const userLine = { cls: 'user', text: '❯ ' + text, attachmentName: attachment?.name };
   LOG.chat.push(userLine);
   drawLine(userLine);
   const requestHistory = hist;
-  requestHistory.push({ role: 'user', content: text, attachmentName: attachment?.name });
+  requestHistory.push({ role: 'user', content: text, attachmentName: attachment?.name, continuation });
   const t0 = Date.now();
   const sp = el('div', 'msg think', '✻ Думаю…');
   $('#log').appendChild(sp);
@@ -723,7 +725,7 @@ async function run(text) {
     stopLine.onclick = () => { stopReq = true; };
     $('#log').appendChild(stopLine);
     const level = preferredReasoning(selected);
-    const { jobId } = await call('/chat', { model, messages: hist.slice(-12).map(({ role, content }) => ({ role, content })), attachment, reasoning: level === 'auto' ? undefined : level });
+    const { jobId } = await call('/chat', { model, messages: hist.slice(-12).map(({ role, content, continuation }) => ({ role, content, continuation })), attachment, reasoning: level === 'auto' ? undefined : level });
     let res;
     for (;;) {
       await sleep(1500);
@@ -733,12 +735,27 @@ async function run(text) {
       if (Date.now() - t0 > 170000) throw new Error('истекло время ожидания ответа. Выбери другую модель: /models');
     }
     if (res.status === 'error') throw new Error(res.error);
-    const editName = attachment?.type === 'text' ? attachment.name : undefined;
-    hist.push({ role: 'assistant', content: res.reply, editName, limit: res.limit });
+    if (stopReq || hist !== requestHistory) throw new Error('остановлено');
+    const editName = attachment?.type === 'text' ? attachment.name : continuation ? previousReply.editName : undefined;
+    let fileText;
+    if (continuation && previousReply.limit) {
+      const previousText = previousReply.fileText || previousReply.content;
+      const fences = previousText.match(/^ {0,3}(?:`{3,}|~{3,}).*$/gm) || [];
+      if (fences.length % 2 === 1) {
+        const opening = fences.at(-1).match(/^ {0,3}(`{3,}|~{3,})/)[1];
+        // Models sometimes repeat the Markdown opening fence when resuming.
+        const lines = res.reply.split(/\r?\n/);
+        const first = lines[0].trim();
+        const restart = first.startsWith(opening) && first.length > opening.length;
+        const suffix = restart ? res.reply.slice(res.reply.indexOf('\n') + 1) : res.reply;
+        fileText = previousText + suffix;
+      }
+    }
+    hist.push({ role: 'assistant', content: res.reply, editName, limit: res.limit, fileText });
     if (attachment && pendingAttachment === attachment) setAttachment(undefined);
     saveChat();
     sp.remove();
-    const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit };
+    const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit, fileText };
     LOG.chat.push(replyLine);
     drawLine(replyLine);
     $('#log').scrollTop = 1e9;
