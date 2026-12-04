@@ -26,6 +26,14 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .msg{margin:8px 0;white-space:pre-wrap;word-break:break-word}
 .msg.user{background:#2c2c2c;border-radius:6px;padding:6px 10px;color:#fff}
 .msg.bot::before{content:"●";color:#fff;font-size:8px;vertical-align:middle;margin-right:8px}
+.copy-reply{display:grid;place-items:center;width:44px;height:44px;margin-top:4px;padding:0;background:transparent;color:#aaa}
+.copy-reply:hover,.copy-reply:focus-visible{background:#2c2c2c;color:#fff}
+.copy-reply-icon{position:relative;width:17px;height:17px}
+.copy-reply-icon::before,.copy-reply-icon::after{content:"";position:absolute;width:10px;height:11px;border:1.5px solid currentColor;border-radius:2px}
+.copy-reply-icon::before{top:0;left:0}
+.copy-reply-icon::after{top:4px;left:4px;background:#1b1b1b}
+.copy-reply[data-feedback] .copy-reply-icon{display:none}
+.copy-reply[data-feedback]::after{content:attr(data-feedback);font-size:18px}
 .msg.sys{color:#8a8a8a}
 .msg.err{color:#f87171}
 .msg.hint{color:#e0a458;font-size:13px}
@@ -123,6 +131,32 @@ let view = 'chat', curId = null;
 const LOG = { chat: [], agent: [] };
 
 const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+function copyReplyButton(reply) {
+  const button = el('button', 'copy-reply');
+  button.type = 'button';
+  button.setAttribute('aria-label', 'Скопировать ответ');
+  const icon = el('span', 'copy-reply-icon');
+  icon.setAttribute('aria-hidden', 'true');
+  button.append(icon);
+  let reset;
+  button.onclick = async () => {
+    clearTimeout(reset);
+    try {
+      await navigator.clipboard.writeText(reply);
+      button.dataset.feedback = '✓';
+      button.setAttribute('aria-label', 'Ответ скопирован');
+    } catch {
+      button.dataset.feedback = '!';
+      button.setAttribute('aria-label', 'Не удалось скопировать ответ');
+    }
+    reset = setTimeout(() => {
+      delete button.dataset.feedback;
+      button.setAttribute('aria-label', 'Скопировать ответ');
+    }, 1600);
+  };
+  return button;
+}
+
 function drawLine(m) {
   const d = el('div', 'msg ' + m.cls, m.img ? null : m.text);
   if (m.cls === 'limit-warning') {
@@ -139,6 +173,7 @@ function drawLine(m) {
     d.replaceChildren(icon, content);
   }
   if (m.img) d.innerHTML = `<img class="gen" alt="" src="${m.img}">`;
+  else if (m.cls === 'bot' && m.text) d.append(copyReplyButton(m.text));
   $('#log').appendChild(d);
 }
 function draw() { $('#log').innerHTML = ''; LOG[view].forEach(drawLine); $('#log').scrollTop = 1e9; }
