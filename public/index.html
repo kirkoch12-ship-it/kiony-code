@@ -27,13 +27,19 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .msg.user{background:#2c2c2c;border-radius:6px;padding:6px 10px;color:#fff}
 .msg.bot::before{content:"●";color:#fff;font-size:8px;vertical-align:middle;margin-right:8px}
 .copy-reply{display:grid;place-items:center;width:44px;height:44px;margin-top:4px;padding:0;background:transparent;color:#aaa}
-.copy-reply:hover,.copy-reply:focus-visible{background:#2c2c2c;color:#fff}
-.copy-reply-icon{position:relative;width:17px;height:17px}
+.copy-reply{-webkit-tap-highlight-color:transparent}
+@media (hover:hover) and (pointer:fine){.copy-reply:hover{color:#fff}}
+.copy-reply:focus-visible{outline:2px solid currentColor;outline-offset:-5px}
+.copy-reply-icon,.copy-reply-feedback{grid-area:1/1;width:17px;height:17px;position:relative;transition:opacity 150ms ease,transform 150ms ease}
 .copy-reply-icon::before,.copy-reply-icon::after{content:"";position:absolute;width:10px;height:11px;border:1.5px solid currentColor;border-radius:2px}
 .copy-reply-icon::before{top:0;left:0}
 .copy-reply-icon::after{top:4px;left:4px;background:#1b1b1b}
-.copy-reply[data-feedback] .copy-reply-icon{display:none}
-.copy-reply[data-feedback]::after{content:attr(data-feedback);font-size:18px}
+.copy-reply-feedback{opacity:0;transform:scale(.85)}
+.copy-reply[data-feedback] .copy-reply-icon{opacity:0;transform:scale(.85)}
+.copy-reply[data-feedback] .copy-reply-feedback{opacity:1;transform:scale(1)}
+.copy-reply[data-feedback="✓"] .copy-reply-feedback::before{content:"";position:absolute;top:3px;left:4px;width:6px;height:10px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.copy-reply[data-feedback="!"] .copy-reply-feedback::before{content:"!";display:block;font-size:15px;line-height:17px}
+@media (prefers-reduced-motion:reduce){.copy-reply-icon,.copy-reply-feedback{transition:none}}
 .msg.sys{color:#8a8a8a}
 .msg.err{color:#f87171}
 .msg.hint{color:#e0a458;font-size:13px}
@@ -137,7 +143,9 @@ function copyReplyButton(reply) {
   button.setAttribute('aria-label', 'Скопировать ответ');
   const icon = el('span', 'copy-reply-icon');
   icon.setAttribute('aria-hidden', 'true');
-  button.append(icon);
+  const feedback = el('span', 'copy-reply-feedback');
+  feedback.setAttribute('aria-hidden', 'true');
+  button.append(icon, feedback);
   let reset;
   button.onclick = async () => {
     clearTimeout(reset);
