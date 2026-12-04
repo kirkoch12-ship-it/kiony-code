@@ -410,7 +410,7 @@ function openModels() {
       const b = el('button', 'tbtn model-option tier-' + tier, `${m.id === model ? '● ' : ''}${m.name}`);
       if (m.free) b.append(el('span', 'model-free', 'Free'));
       else b.append(m.cap ? `  —  лимит ${m.cap} в день` : '  —  недоступна на плане');
-      if (m.vision) b.append(el('span', 'model-vision', m.imageProvider === 'comet' ? 'Картинки · CometAPI' : 'Картинки'));
+      if (m.vision) b.append(el('span', 'model-vision', 'Картинки'));
       if (m.description) b.appendChild(el('span', 'model-description', m.description));
       b.disabled = !m.cap;
       b.onclick = () => { closeM(); selectModel(m); };

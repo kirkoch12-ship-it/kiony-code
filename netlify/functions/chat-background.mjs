@@ -132,11 +132,10 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     if (!cap) throw new Error(`${selected.name} недоступна на плане ${plan.name}`);
 
     const attached = prepareAttachment(attachment, selected);
-    const route = attached?.type === 'image' && selected.imageRoute ? { ...selected, ...selected.imageRoute } : selected;
-    const provider = PROVIDERS[route.provider];
+    const provider = PROVIDERS[selected.provider];
     const base = provider.base(), apiKey = provider.key();
-    if (route.provider === 'gateway' && !apiKey) throw new Error('Модель недоступна до подключения Vercel AI Gateway в настройках сайта');
-    if (!base || !apiKey) throw new Error(`Не настроен адрес или ключ провайдера ${route.provider} в настройках сайта`);
+    if (selected.provider === 'gateway' && !apiKey) throw new Error('Модель недоступна до подключения Vercel AI Gateway в настройках сайта');
+    if (!base || !apiKey) throw new Error(`Не настроен адрес или ключ провайдера ${selected.provider} в настройках сайта`);
 
     const prepared = prepareMessages(messages, plan.inTok, selected.historyAsTranscript);
     if (attached?.type === 'text') {
@@ -149,7 +148,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const inputTokens = prepared.reduce((tokens, m) => tokens + Buffer.byteLength(m.content) + 16, 32) + (attached?.type === 'image' ? IMAGE_TOKEN_RESERVE : 0);
     const requestedModel = selected.upstream || model;
     if (selected.free) await checkFreePricing(base, requestedModel);
-    const rates = ratesFor(route, inputTokens);
+    const rates = ratesFor(selected, inputTokens);
     const reservation = await reserveQuota(store, keys, {
       jobId, modelId: model, model: { name: selected.name, input: rates.input, output: rates.output },
       plan, period, cap, inputTokens,
@@ -173,10 +172,10 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       signal: AbortSignal.timeout(150000),
     });
     const result = await response.json().catch(() => ({}));
-    const substitution = route.provider === 'coarena' ? coarenaSubstitution(response, result, requestedModel) : null;
-    const usage = reportedUsage(result?.usage, substitution ? substitution.model : route);
+    const substitution = selected.provider === 'coarena' ? coarenaSubstitution(response, result, requestedModel) : null;
+    const usage = reportedUsage(result?.usage, substitution ? substitution.model : selected);
     const providerError = result?.error?.message;
-    const unavailable = route.provider === 'comet' && (
+    const unavailable = selected.provider === 'comet' && (
       (response.status === 503 && result?.error?.code === 'model_not_found') ||
       (typeof providerError === 'string' && providerError.startsWith('The requested model is temporarily unavailable.'))
     );
