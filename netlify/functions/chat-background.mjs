@@ -84,12 +84,12 @@ async function claimJob(store, key, email) {
 }
 
 export default async (req) => {
-  const { jobId, token, model, messages } = await req.json();
+  const { jobId, token, model, messages, reasoning } = await req.json();
   const email = token ? ((await db().get(`s:${token}`)) || (await db().get(`agent:${token}`))) : null;
-  if (email) await runChat({ jobId, email, model, messages });
+  if (email) await runChat({ jobId, email, model, messages, reasoning });
 };
 
-export async function runChat({ jobId, email, model, messages }) {
+export async function runChat({ jobId, email, model, messages, reasoning }) {
   const store = db();
   const jobKey = `job:${jobId}`;
   if (!await claimJob(store, jobKey, email)) return;
@@ -122,7 +122,9 @@ export async function runChat({ jobId, email, model, messages }) {
 
     const outputLimitParam = selected.outputLimitParam || 'max_tokens';
     const body = { model: requestedModel, messages: prepared, [outputLimitParam]: reservation.maxOutput };
-    if (selected.reasoningEffort) body.reasoning = { effort: selected.reasoningEffort };
+    const effort = selected.reasoningLevels?.includes(reasoning) ? reasoning : selected.reasoningEffort;
+    if (effort === 'on' || effort === 'off') body.reasoning = { enabled: effort === 'on' };
+    else if (effort) body.reasoning = { effort };
     const response = await fetch(base.replace(/\/+$/, '') + '/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },

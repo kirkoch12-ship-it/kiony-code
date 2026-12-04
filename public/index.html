@@ -359,11 +359,48 @@ function showMenu(v) {
   m.hidden = !list.length;
 }
 
+const reasoningLabels = {
+  auto: 'По умолчанию', none: 'Отключены', off: 'Отключены', on: 'Включены',
+  minimal: 'Минимальный', low: 'Низкий', medium: 'Средний',
+  high: 'Высокий', xhigh: 'Очень высокий', max: 'Максимальный',
+};
+const reasoningWarning = 'Рассуждения и ответ делят один лимит токенов. Модель может израсходовать его до вывода текста. Использованные токены засчитаются.';
+
+const reasoningKey = selected => 'kc_reasoning_' + st.email + ':' + selected.id;
+const reasoningPreferences = new Map();
+
+function preferredReasoning(selected) {
+  const key = reasoningKey(selected);
+  let saved = reasoningPreferences.get(key);
+  try { saved ??= localStorage.getItem(key); } catch {}
+  return selected.reasoningLevels?.includes(saved) ? saved : selected.reasoningDefault || 'auto';
+}
+
+function openReasoning(selected) {
+  const current = preferredReasoning(selected);
+  modal('Рассуждения · ' + selected.name, box => {
+    box.append(el('div', 'msg limit-warning', '⚠ ' + reasoningWarning));
+    const levels = selected.reasoningDefault ? selected.reasoningLevels : ['auto', ...selected.reasoningLevels];
+    levels.forEach(level => {
+      const button = el('button', 'tbtn', (level === current ? '● ' : '') + reasoningLabels[level]);
+      button.onclick = () => {
+        const key = reasoningKey(selected);
+        reasoningPreferences.set(key, level);
+        try { localStorage.setItem(key, level); } catch {}
+        closeM();
+        say('sys', 'Рассуждения · ' + reasoningLabels[level]);
+      };
+      box.append(button);
+    });
+  });
+}
+
 function selectModel(selected) {
   model = selected.id;
   try { localStorage.setItem('kc_model_' + st.email, model); } catch {}
   renderHead();
   say('sys', 'Модель: ' + selected.name);
+  if (selected.reasoningLevels?.length) openReasoning(selected);
 }
 
 async function enter() {
@@ -518,7 +555,8 @@ function showLimitErrorHelp(message) {
 
 async function run(text) {
   if (view === 'agent') return say('hint', 'Ты в агенте. Команды: /chats, /write НОМЕР задача, /send КОД, /cancel КОД. Обычный чат: /chat', 'agent');
-  if (!st.models.some(m => m.id === model && m.cap)) return say('err', 'Модель недоступна на твоём плане. Выбери другую: /models');
+  const selected = st.models.find(m => m.id === model && m.cap);
+  if (!selected) return say('err', 'Модель недоступна на твоём плане. Выбери другую: /models');
   say('user', '❯ ' + text);
   hist.push({ role: 'user', content: text });
   const t0 = Date.now();
@@ -534,7 +572,8 @@ async function run(text) {
     stopLine.style.cursor = 'pointer';
     stopLine.onclick = () => { stopReq = true; };
     $('#log').appendChild(stopLine);
-    const { jobId } = await call('/chat', { model, messages: hist.slice(-12) });
+    const level = preferredReasoning(selected);
+    const { jobId } = await call('/chat', { model, messages: hist.slice(-12), reasoning: level === 'auto' ? undefined : level });
     let res;
     for (;;) {
       await sleep(1500);
