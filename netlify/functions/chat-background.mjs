@@ -131,12 +131,13 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const cap = selected.free ? plan.req : selected.caps[tier];
     if (!cap) throw new Error(`${selected.name} недоступна на плане ${plan.name}`);
 
-    const provider = PROVIDERS[selected.provider];
-    const base = provider.base(), apiKey = provider.key();
-    if (selected.provider === 'gateway' && !apiKey) throw new Error('Модель недоступна до подключения Vercel AI Gateway в настройках сайта');
-    if (!base || !apiKey) throw new Error(`Не настроен адрес или ключ провайдера ${selected.provider} в настройках сайта`);
-
     const attached = prepareAttachment(attachment, selected);
+    const route = attached?.type === 'image' && selected.imageRoute ? { ...selected, ...selected.imageRoute } : selected;
+    const provider = PROVIDERS[route.provider];
+    const base = provider.base(), apiKey = provider.key();
+    if (route.provider === 'gateway' && !apiKey) throw new Error('Модель недоступна до подключения Vercel AI Gateway в настройках сайта');
+    if (!base || !apiKey) throw new Error(`Не настроен адрес или ключ провайдера ${route.provider} в настройках сайта`);
+
     const prepared = prepareMessages(messages, plan.inTok, selected.historyAsTranscript);
     if (attached?.type === 'text') {
       const current = prepared.at(-1);
@@ -148,7 +149,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const inputTokens = prepared.reduce((tokens, m) => tokens + Buffer.byteLength(m.content) + 16, 32) + (attached?.type === 'image' ? IMAGE_TOKEN_RESERVE : 0);
     const requestedModel = selected.upstream || model;
     if (selected.free) await checkFreePricing(base, requestedModel);
-    const rates = ratesFor(selected, inputTokens);
+    const rates = ratesFor(route, inputTokens);
     const reservation = await reserveQuota(store, keys, {
       jobId, modelId: model, model: { name: selected.name, input: rates.input, output: rates.output },
       plan, period, cap, inputTokens,
@@ -172,15 +173,16 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       signal: AbortSignal.timeout(150000),
     });
     const result = await response.json().catch(() => ({}));
-    const substitution = selected.provider === 'coarena' ? coarenaSubstitution(response, result, requestedModel) : null;
-    const usage = reportedUsage(result?.usage, substitution ? substitution.model : selected);
+    const substitution = route.provider === 'coarena' ? coarenaSubstitution(response, result, requestedModel) : null;
+    const usage = reportedUsage(result?.usage, substitution ? substitution.model : route);
     const providerError = result?.error?.message;
-    const unavailable = selected.provider === 'comet' && (
+    const unavailable = route.provider === 'comet' && (
       (response.status === 503 && result?.error?.code === 'model_not_found') ||
       (typeof providerError === 'string' && providerError.startsWith('The requested model is temporarily unavailable.'))
     );
     const noUsage = usage.tokens === undefined && usage.inputTokens === undefined && usage.outputTokens === undefined;
-    const rejected = (REJECTION_STATUSES.has(response.status) || unavailable) && noUsage;
+    const imageRejected = attached?.type === 'image' && (response.status === 400 || response.status === 422);
+    const rejected = (REJECTION_STATUSES.has(response.status) || imageRejected || unavailable) && noUsage;
     const settled = await settleQuota(store, keys.current, jobId, { ...usage, rejected });
     if (!settled) throw new Error('Не удалось подтвердить дневной расход');
     if (settled.exceeded) throw new Error('Провайдер превысил выделенный лимит. Ответ остановлен');

@@ -61,7 +61,7 @@ async function me(req) {
     freeUsage: { r: freeUsage.r, t: freeUsage.t },
     models: orderedModels.map(([id, m]) => ({
       id, name: m.name, description: m.description, free: Boolean(m.free), outputPrice: m.output / 1000,
-      reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, vision: Boolean(m.vision),
+      reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, vision: Boolean(m.vision), imageProvider: m.imageRoute?.provider,
       cap: m.free ? freeLimits.req : m.caps[plan] || 0,
     })),
     plans: PLANS.map(x => ({ name: x.name, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m })),
