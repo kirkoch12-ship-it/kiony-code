@@ -121,10 +121,12 @@ export async function runChat({ jobId, email, model, messages }) {
     if (!reservation) return;
 
     const outputLimitParam = selected.outputLimitParam || 'max_tokens';
+    const body = { model: requestedModel, messages: prepared, [outputLimitParam]: reservation.maxOutput };
+    if (selected.reasoningEffort) body.reasoning = { effort: selected.reasoningEffort };
     const response = await fetch(base.replace(/\/+$/, '') + '/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({ model: requestedModel, messages: prepared, [outputLimitParam]: reservation.maxOutput }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(150000),
     });
     const result = await response.json().catch(() => ({}));
