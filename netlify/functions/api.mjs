@@ -59,7 +59,7 @@ async function me(req) {
     freeLimits,
     freeUsage: { r: freeUsage.r, t: freeUsage.t },
     models: modelsByPrice.map(([id, m]) => ({
-      id, name: m.name, description: m.description, free: Boolean(m.free),
+      id, name: m.name, description: m.description, free: Boolean(m.free), outputPrice: m.output / 1000,
       cap: m.free ? freeLimits.req : m.caps[plan] || 0,
     })),
     plans: PLANS.map(x => ({ name: x.name, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m })),

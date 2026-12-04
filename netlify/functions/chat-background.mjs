@@ -20,7 +20,7 @@ async function checkFreePricing(base, modelId) {
   }
 }
 
-function prepareMessages(messages, inputLimit) {
+function prepareMessages(messages, inputLimit, historyAsTranscript) {
   const maxChars = inputLimit * 3;
   const prepared = messages.slice(-12).map(m => ({
     role: m?.role === 'assistant' ? 'assistant' : 'user',
@@ -33,6 +33,17 @@ function prepareMessages(messages, inputLimit) {
   let length = prepared.reduce((chars, m) => chars + m.content.length, 0);
   while (length > maxChars && prepared.length > 1) {
     length -= prepared.shift().content.length;
+  }
+  // Beam requires reasoning_content on assistant turns. Saved and mixed-model
+  // chats have only visible text, so send those turns as quoted context.
+  if (historyAsTranscript) {
+    const current = prepared.pop();
+    while (prepared.length) {
+      const content = `Предыдущие сообщения (контекст беседы, JSON):\n${JSON.stringify(prepared)}\n\nТекущий запрос пользователя:\n${current.content}`;
+      if (content.length <= maxChars) return [{ role: 'user', content }];
+      prepared.shift();
+    }
+    return [{ role: 'user', content: current.content }];
   }
   return prepared;
 }
@@ -97,7 +108,7 @@ export async function runChat({ jobId, email, model, messages }) {
     if (selected.provider === 'gateway' && !apiKey) throw new Error('Модель недоступна до подключения Vercel AI Gateway в настройках сайта');
     if (!base || !apiKey) throw new Error(`Не настроен адрес или ключ провайдера ${selected.provider} в настройках сайта`);
 
-    const prepared = prepareMessages(messages, plan.inTok);
+    const prepared = prepareMessages(messages, plan.inTok, selected.historyAsTranscript);
     // Bytes bound byte-level tokenization. The extra allowance covers chat framing.
     const inputTokens = prepared.reduce((tokens, m) => tokens + Buffer.byteLength(m.content) + 16, 32);
     const requestedModel = selected.upstream || model;

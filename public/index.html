@@ -53,6 +53,13 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .tbtn:disabled{opacity:.4}
 .model-description{display:block;margin-top:4px;color:#aaa;font-size:.9em;line-height:1.35}
 .model-free{display:inline-block;margin-left:8px;padding:1px 6px;border-radius:5px;background:#173a28;color:#8ce4aa;font-weight:bold}
+.model-group{margin-top:14px;--model-accent:#8ce4aa}
+.model-group.low{--model-accent:#f5d47d}
+.model-group.medium{--model-accent:#ffb477}
+.model-group.high{--model-accent:#ff9393}
+.model-group h4{margin:0 0 6px;color:var(--model-accent);font-size:13px}
+.model-group .tbtn{border-left:3px solid var(--model-accent)}
+#h4{color:#8ce4aa}
 .hintp{color:#8a8a8a;font-size:13px;margin-top:10px}
 </style>
 </head>
@@ -83,8 +90,8 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
     <div><b>Kiony Code</b> <span class="s">v1.0</span></div>
     <div id="h1" class="s"></div>
     <div id="h2" class="s"></div>
-    <div id="h3" class="s"></div>
     <div id="h4" class="s" hidden></div>
+    <div id="h3" class="s"></div>
   </div>
 </div>
 
@@ -252,14 +259,28 @@ function modal(title, build) {
 
 function openModels() {
   modal(`Модели · план ${st.planName}`, box => {
+    const groups = new Map([
+      ['free', 'Бесплатные'],
+      ['low', 'Бюджетные · до $0.20 за 1 млн токенов ответа'],
+      ['medium', 'Средняя цена · до $1 за 1 млн токенов ответа'],
+      ['high', 'Дорогие · от $1 за 1 млн токенов ответа'],
+    ]);
+    const sections = new Map();
     st.models.forEach(m => {
+      const group = m.free ? 'free' : m.outputPrice < 0.2 ? 'low' : m.outputPrice < 1 ? 'medium' : 'high';
+      if (!sections.has(group)) {
+        const section = el('section', 'model-group ' + group);
+        section.append(el('h4', null, groups.get(group)));
+        sections.set(group, section);
+        box.append(section);
+      }
       const b = el('button', 'tbtn', `${m.id === model ? '● ' : '   '}${m.name}`);
-      if (m.free) b.append(el('span', 'model-free', 'Free'), ' · общая квота');
+      if (m.free) b.append(el('span', 'model-free', 'Free'));
       else b.append(m.cap ? `  —  лимит ${m.cap} в день` : '  —  недоступна на плане');
       if (m.description) b.appendChild(el('span', 'model-description', m.description));
       b.disabled = !m.cap;
       b.onclick = () => { model = m.id; closeM(); renderHead(); say('sys', 'Модель: ' + m.name); };
-      box.append(b);
+      sections.get(group).append(b);
     });
   });
 }
@@ -389,7 +410,7 @@ async function command(line) {
     await refresh();
     const l = st.limits, u = st.usage;
     const lines = [`Остальные модели · план ${st.planName} · запросы ${u.r}/${l.req}, токены ${u.t}/${l.tok}, расход $${u.c.toFixed(5)}/${l.bud} в день. Сообщение до ${l.inTok} токенов, ответ до ${l.maxTok}.`];
-    if (st.freeLimits) lines.push(`${freeUsageLine()}. Сообщение до ${st.freeLimits.inTok} токенов, ответ до ${st.freeLimits.maxTok}. Квота общая для моделей с меткой Free.`);
+    if (st.freeLimits) lines.unshift(`${freeUsageLine()}. Сообщение до ${st.freeLimits.inTok} токенов, ответ до ${st.freeLimits.maxTok}. Квота общая для моделей с меткой Free.`);
     return say('sys', lines.join('\n'));
   }
   if (c === '/model') {
