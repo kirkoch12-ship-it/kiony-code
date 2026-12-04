@@ -61,18 +61,18 @@ async function me(req) {
     freeUsage: { r: freeUsage.r, t: freeUsage.t },
     models: orderedModels.map(([id, m]) => ({
       id, name: m.name, description: m.description, free: Boolean(m.free), outputPrice: m.output / 1000,
-      reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort,
+      reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, vision: Boolean(m.vision),
       cap: m.free ? freeLimits.req : m.caps[plan] || 0,
     })),
     plans: PLANS.map(x => ({ name: x.name, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m })),
   });
 }
 
-async function startNetlifyChat(req, { jobId, model, messages, reasoning }) {
+async function startNetlifyChat(req, { jobId, model, messages, reasoning, attachment }) {
   const response = await fetch(new URL('/.netlify/functions/chat-background', req.url), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jobId, token: tokenOf(req), model, messages, reasoning }),
+    body: JSON.stringify({ jobId, token: tokenOf(req), model, messages, reasoning, attachment }),
   });
   if (!response.ok) throw new Error(`фоновая функция не запустилась (код ${response.status})`);
 }
@@ -80,13 +80,13 @@ async function startNetlifyChat(req, { jobId, model, messages, reasoning }) {
 async function chatStart(req, startChat) {
   const email = await userOf(req);
   if (!email) return json(401, { error: 'Нужен вход' });
-  const { model, messages, reasoning } = await req.json();
+  const { model, messages, reasoning, attachment } = await req.json();
   if (!Array.isArray(messages) || !messages.length) return json(400, { error: 'Пустой запрос' });
 
   const jobId = crypto.randomUUID();
   await db().setJSON(`job:${jobId}`, { email, status: 'pending' });
   try {
-    await startChat(req, { jobId, email, model, messages, reasoning });
+    await startChat(req, { jobId, email, model, messages, reasoning, attachment });
   } catch {
     await db().setJSON(`job:${jobId}`, { email, status: 'error', error: 'Не удалось запустить обработку запроса' });
   }

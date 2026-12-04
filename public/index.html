@@ -57,6 +57,11 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
   body:has(#menu:not([hidden])) #head{display:none}
 }
 #inbox{flex-shrink:0;margin:8px 12px 0;border:1px solid #3a3a3a;border-radius:10px;padding:9px 12px;display:flex;gap:8px;align-items:center}
+#attachment-bar{flex-shrink:0;margin:4px 12px 0;padding:4px 8px;border:1px solid #3a3a3a;border-radius:7px;display:flex;align-items:center;gap:8px;font-size:12px}
+#attachment-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#attach,#remove-attachment{color:#bbb;background:transparent;padding:4px 7px;flex:none}
+.reply-download{display:block;max-width:100%;overflow-wrap:anywhere;margin-bottom:6px}
+.model-vision{margin-left:8px;color:#adc9f9;font-size:.85em}
 #inbox .p{color:#d97757}
 #in{flex:1;background:none;border:0;color:#fff;font:inherit;outline:none;min-width:0}
 #status{flex-shrink:0;padding:6px 14px 10px;color:#7a7a7a;font-size:12px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
@@ -117,7 +122,9 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 
 <div id="log" hidden></div>
 <div id="menu" hidden></div>
-<div id="inbox" hidden><span class="p">❯</span><input id="in" autocomplete="off" placeholder="напиши запрос или / для команд"></div>
+<div id="attachment-bar" hidden><span id="attachment-name"></span><button id="remove-attachment" type="button" aria-label="Убрать вложение">×</button></div>
+<input id="attachment-input" type="file" hidden>
+<div id="inbox" hidden><button id="attach" type="button" aria-label="Прикрепить файл или изображение">📎</button><span class="p">❯</span><input id="in" autocomplete="off" placeholder="напиши запрос или / для команд"></div>
 <div id="status" hidden><span id="stL"></span><span>/ команды</span></div>
 <div id="mask" hidden><div id="modal"></div></div>
 
@@ -165,6 +172,90 @@ function copyReplyButton(reply) {
   return button;
 }
 
+const codeExtensions = {
+  html: 'html', css: 'css', javascript: 'js', js: 'js', typescript: 'ts', ts: 'ts',
+  jsx: 'jsx', tsx: 'tsx', python: 'py', py: 'py', json: 'json', yaml: 'yaml', yml: 'yml',
+  markdown: 'md', md: 'md', text: 'txt', txt: 'txt', bash: 'sh', sh: 'sh', sql: 'sql',
+  xml: 'xml', svg: 'svg', csv: 'csv', rust: 'rs', go: 'go', java: 'java',
+  c: 'c', cpp: 'cpp', csharp: 'cs', php: 'php', ruby: 'rb', toml: 'toml',
+};
+
+function addReplyDownloads(container, message) {
+  if (message.limit) return;
+  const blocks = Array.from(message.text.matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n([\s\S]*?)^ {0,3}\1[ \t]*(?=\r?$)/gm));
+  if (message.editName && blocks.length !== 1) return;
+  let count = 0;
+  for (const [, , info, content] of blocks) {
+    const [language = '', filename] = info.trim().split(/\s+/);
+    const suggested = filename?.replace(/^filename=/, '') || language;
+    const explicitName = /^(?!\.{1,2}$)[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,170}\.[a-z\d]{1,16}$/iu.test(suggested) ? suggested : '';
+    const extension = Object.hasOwn(codeExtensions, language.toLowerCase()) ? codeExtensions[language.toLowerCase()] : '';
+    count++;
+    const name = message.editName || explicitName || (extension === 'html' && count === 1 ? 'index.html' : `code-${count}.${extension || 'txt'}`);
+    const button = el('button', 'g reply-download', '↓ ' + name);
+    button.type = 'button';
+    button.onclick = () => {
+      const url = URL.createObjectURL(new Blob([content], { type: 'application/octet-stream' }));
+      const link = el('a');
+      link.href = url;
+      link.download = name;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 15000);
+    };
+    container.append(button);
+  }
+}
+
+let pendingAttachment;
+let readingAttachment = false;
+
+function setAttachment(attachment) {
+  pendingAttachment = attachment;
+  $('#attachment-bar').hidden = !attachment;
+  $('#attachment-name').textContent = attachment?.name || '';
+  $('#in').placeholder = attachment?.type === 'text' ? 'напиши, что сделать с файлом'
+    : attachment?.type === 'image' ? 'задай вопрос о картинке'
+    : 'напиши запрос или / для команд';
+}
+
+async function readAttachment(file) {
+  if (!file || readingAttachment || busy) return;
+  readingAttachment = true;
+  try {
+    if (file.name.length > 200) throw new Error('Слишком длинное имя файла.');
+    if (/^image\/(png|jpeg|webp|gif|avif)$/.test(file.type)) {
+      if (file.size > 10 * 1024 * 1024) throw new Error('Выбери изображение до 10 МБ.');
+      const bitmap = await createImageBitmap(file);
+      try {
+        const scale = Math.min(1, 640 / Math.max(bitmap.width, bitmap.height));
+        const canvas = el('canvas');
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        setAttachment({ type: 'image', name: file.name, content: canvas.toDataURL('image/png') });
+      } finally {
+        bitmap.close();
+      }
+    } else {
+      if (file.size > 24 * 1024) throw new Error('Выбери текстовый файл UTF-8 до 24 КБ.');
+      let content;
+      try { content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); }
+      catch { throw new Error('Этот файл нельзя прочитать как текст UTF-8.'); }
+      if (content.includes('\0') || ['application/pdf', 'application/zip'].includes(file.type)) {
+        throw new Error('Для редактирования нужен текстовый файл или исходник кода.');
+      }
+      setAttachment({ type: 'text', name: file.name, content });
+    }
+    $('#in').focus();
+  } catch (error) {
+    say('err', error.message || 'Не удалось прочитать файл.');
+  } finally {
+    readingAttachment = false;
+  }
+}
+
 function drawLine(m) {
   const d = el('div', 'msg ' + m.cls, m.img ? null : m.text);
   if (m.cls === 'limit-warning') {
@@ -181,7 +272,11 @@ function drawLine(m) {
     d.replaceChildren(icon, content);
   }
   if (m.img) d.innerHTML = `<img class="gen" alt="" src="${m.img}">`;
-  else if (m.cls === 'bot' && m.text) d.append(copyReplyButton(m.text));
+  else if (m.cls === 'bot' && m.text) {
+    addReplyDownloads(d, m);
+    d.append(copyReplyButton(m.text));
+  }
+  if (m.attachmentName) d.append(el('div', 'model-description', '📎 ' + m.attachmentName));
   $('#log').appendChild(d);
 }
 function draw() { $('#log').innerHTML = ''; LOG[view].forEach(drawLine); $('#log').scrollTop = 1e9; }
@@ -208,10 +303,12 @@ function saveChat() {
   try { localStorage.setItem('kc_chats_' + st.email, JSON.stringify(list.slice(0, st.planName === 'Free' ? 3 : 100))); } catch (e) {}
 }
 function openChat(x) {
+  stopReq = true;
+  setAttachment(undefined);
   hist = x.msgs.slice(); curId = x.id; view = 'chat';
   LOG.chat = hist.map(h => h.img
     ? { cls: 'bot', img: h.img }
-    : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content });
+    : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content, attachmentName: h.attachmentName, editName: h.editName, limit: h.limit });
   draw();
   say('hint', `Открыт чат: ${x.title}`);
 }
@@ -283,6 +380,7 @@ function renderHead() {
 }
 
 function clearChat() {
+  setAttachment(undefined);
   stopReq = true;
   hist = [];
   saveChat();
@@ -312,6 +410,7 @@ function openModels() {
       const b = el('button', 'tbtn model-option tier-' + tier, `${m.id === model ? '● ' : ''}${m.name}`);
       if (m.free) b.append(el('span', 'model-free', 'Free'));
       else b.append(m.cap ? `  —  лимит ${m.cap} в день` : '  —  недоступна на плане');
+      if (m.vision) b.append(el('span', 'model-vision', 'Картинки'));
       if (m.description) b.appendChild(el('span', 'model-description', m.description));
       b.disabled = !m.cap;
       b.onclick = () => { closeM(); selectModel(m); };
@@ -600,8 +699,16 @@ async function run(text) {
   if (view === 'agent') return say('hint', 'Ты в агенте. Команды: /chats, /write НОМЕР задача, /send КОД, /cancel КОД. Обычный чат: /chat', 'agent');
   const selected = st.models.find(m => m.id === model && m.cap);
   if (!selected) return say('err', 'Модель недоступна на твоём плане. Выбери другую: /models');
-  say('user', '❯ ' + text);
-  hist.push({ role: 'user', content: text });
+  const attachment = pendingAttachment;
+  if (attachment?.type === 'image' && !selected.vision) {
+    $('#in').value = text;
+    return say('hint', 'Для картинки выбери модель с меткой «Картинки» в /models.');
+  }
+  const userLine = { cls: 'user', text: '❯ ' + text, attachmentName: attachment?.name };
+  LOG.chat.push(userLine);
+  drawLine(userLine);
+  const requestHistory = hist;
+  requestHistory.push({ role: 'user', content: text, attachmentName: attachment?.name });
   const t0 = Date.now();
   const sp = el('div', 'msg think', '✻ Думаю…');
   $('#log').appendChild(sp);
@@ -616,7 +723,7 @@ async function run(text) {
     stopLine.onclick = () => { stopReq = true; };
     $('#log').appendChild(stopLine);
     const level = preferredReasoning(selected);
-    const { jobId } = await call('/chat', { model, messages: hist.slice(-12), reasoning: level === 'auto' ? undefined : level });
+    const { jobId } = await call('/chat', { model, messages: hist.slice(-12).map(({ role, content }) => ({ role, content })), attachment, reasoning: level === 'auto' ? undefined : level });
     let res;
     for (;;) {
       await sleep(1500);
@@ -626,16 +733,21 @@ async function run(text) {
       if (Date.now() - t0 > 170000) throw new Error('истекло время ожидания ответа. Выбери другую модель: /models');
     }
     if (res.status === 'error') throw new Error(res.error);
-    hist.push({ role: 'assistant', content: res.reply });
+    const editName = attachment?.type === 'text' ? attachment.name : undefined;
+    hist.push({ role: 'assistant', content: res.reply, editName, limit: res.limit });
+    if (attachment && pendingAttachment === attachment) setAttachment(undefined);
     saveChat();
     sp.remove();
-    say('bot', res.reply);
+    const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit };
+    LOG.chat.push(replyLine);
+    drawLine(replyLine);
+    $('#log').scrollTop = 1e9;
     if (res.limit === 'tokens') showLimitWarning('Ответ остановлен на доступном остатке токенов на сегодня. ' + dailyLimitHelp, 'tokens');
     if (res.limit === 'budget') showLimitWarning('Ответ остановлен на доступном денежном остатке на сегодня. ' + dailyLimitHelp, 'budget');
     if (res.limit === 'response') showLimitWarning('Достигнут предел длины ответа. Попроси продолжить с места остановки.', 'response');
   } catch (e) {
-    hist.pop();
-    saveChat();
+    requestHistory.pop();
+    if (hist === requestHistory) saveChat();
     sp.remove();
     if (e.message === 'остановлено') say('sys', 'Остановлено. Можно писать дальше.');
     else {
@@ -660,10 +772,20 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && busy) stop
 $('#login').onclick = () => auth('login');
 $('#reg').onclick = () => auth('register');
 $('#pw').addEventListener('keydown', e => { if (e.key === 'Enter') auth('login'); });
+$('#attach').onclick = () => {
+  if (!busy && !readingAttachment && view === 'chat') $('#attachment-input').click();
+};
+$('#remove-attachment').onclick = () => { if (!busy) setAttachment(undefined); };
+$('#attachment-input').onchange = event => {
+  const input = event.target;
+  readAttachment(input.files[0]);
+  input.value = '';
+};
 $('#in').addEventListener('input', e => showMenu(e.target.value));
 $('#in').addEventListener('keydown', e => {
   if (e.key !== 'Enter') return;
-  const t = e.target.value.trim();
+  if (readingAttachment) return;
+  const t = e.target.value.trim() || (pendingAttachment?.type === 'image' && view === 'chat' ? 'Опиши эту картинку.' : '');
   e.target.value = '';
   showMenu('');
   if (!t) return;

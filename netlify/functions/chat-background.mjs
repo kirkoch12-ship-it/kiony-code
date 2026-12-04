@@ -48,6 +48,34 @@ function prepareMessages(messages, inputLimit, historyAsTranscript) {
   return prepared;
 }
 
+const IMAGE_TOKEN_RESERVE = 4096;
+const MAX_TEXT_FILE_BYTES = 24 * 1024;
+
+function prepareAttachment(attachment, selected) {
+  if (attachment === undefined) return null;
+  if (typeof attachment?.name !== 'string' || !attachment.name.trim() ||
+      attachment.name.length > 200 || /[\x00-\x1f\x7f/\\]/.test(attachment.name)) {
+    throw new Error('Некорректное имя вложения');
+  }
+  if (attachment.type === 'text' && typeof attachment.content === 'string'
+      && !attachment.content.includes('\0') && Buffer.byteLength(attachment.content) <= MAX_TEXT_FILE_BYTES) {
+    return { type: 'text', name: attachment.name, content: attachment.content };
+  }
+  if (attachment.type !== 'image') throw new Error('Нужен текстовый файл UTF-8 до 24 КБ');
+  if (!selected.vision) throw new Error('Эта модель не принимает картинки. Выбери модель с меткой «Картинки» в /models.');
+  const url = attachment.content;
+  if (typeof url !== 'string' || url.length > 2300000 || !/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(url)) {
+    throw new Error('Некорректное изображение');
+  }
+  const header = Buffer.from(url.slice(22, 54), 'base64');
+  if (header.length < 24 || header.toString('hex', 0, 8) !== '89504e470d0a1a0a' ||
+      header.toString('ascii', 12, 16) !== 'IHDR' ||
+      ![header.readUInt32BE(16), header.readUInt32BE(20)].every(size => size > 0 && size <= 640)) {
+    throw new Error('Изображение должно быть не больше 640 × 640 после обработки');
+  }
+  return { type: 'image', url };
+}
+
 function tokenCount(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
@@ -84,12 +112,12 @@ async function claimJob(store, key, email) {
 }
 
 export default async (req) => {
-  const { jobId, token, model, messages, reasoning } = await req.json();
+  const { jobId, token, model, messages, reasoning, attachment } = await req.json();
   const email = token ? ((await db().get(`s:${token}`)) || (await db().get(`agent:${token}`))) : null;
-  if (email) await runChat({ jobId, email, model, messages, reasoning });
+  if (email) await runChat({ jobId, email, model, messages, reasoning, attachment });
 };
 
-export async function runChat({ jobId, email, model, messages, reasoning }) {
+export async function runChat({ jobId, email, model, messages, reasoning, attachment }) {
   const store = db();
   const jobKey = `job:${jobId}`;
   if (!await claimJob(store, jobKey, email)) return;
@@ -108,9 +136,16 @@ export async function runChat({ jobId, email, model, messages, reasoning }) {
     if (selected.provider === 'gateway' && !apiKey) throw new Error('Модель недоступна до подключения Vercel AI Gateway в настройках сайта');
     if (!base || !apiKey) throw new Error(`Не настроен адрес или ключ провайдера ${selected.provider} в настройках сайта`);
 
+    const attached = prepareAttachment(attachment, selected);
     const prepared = prepareMessages(messages, plan.inTok, selected.historyAsTranscript);
+    if (attached?.type === 'text') {
+      const current = prepared.at(-1);
+      current.role = 'user';
+      current.content += '\n\nВложенный текстовый файл (JSON с именем и полным содержимым):\n' + JSON.stringify(attached)
+        + '\n\nЕсли пользователь просит изменить файл, верни его полное обновлённое содержимое одним закрытым блоком кода. Сохрани имя файла. Не заменяй части файла многоточиями или заглушками.';
+    }
     // Bytes bound byte-level tokenization. The extra allowance covers chat framing.
-    const inputTokens = prepared.reduce((tokens, m) => tokens + Buffer.byteLength(m.content) + 16, 32);
+    const inputTokens = prepared.reduce((tokens, m) => tokens + Buffer.byteLength(m.content) + 16, 32) + (attached?.type === 'image' ? IMAGE_TOKEN_RESERVE : 0);
     const requestedModel = selected.upstream || model;
     if (selected.free) await checkFreePricing(base, requestedModel);
     const rates = ratesFor(selected, inputTokens);
@@ -121,6 +156,11 @@ export async function runChat({ jobId, email, model, messages, reasoning }) {
     if (!reservation) return;
 
     const outputLimitParam = selected.outputLimitParam || 'max_tokens';
+    if (attached?.type === 'image') {
+      const current = prepared.at(-1);
+      current.role = 'user';
+      current.content = [{ type: 'text', text: current.content }, { type: 'image_url', image_url: { url: attached.url } }];
+    }
     const body = { model: requestedModel, messages: prepared, [outputLimitParam]: reservation.maxOutput };
     const effort = selected.reasoningLevels?.includes(reasoning) ? reasoning : selected.reasoningEffort;
     if (effort === 'on' || effort === 'off') body.reasoning = { enabled: effort === 'on' };
