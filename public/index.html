@@ -35,10 +35,13 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .limit-warning-cta{display:block;margin-top:8px;padding:5px 9px;background:#ffe29a;color:#29200e;border:1px solid #ffe29a;border-radius:5px;font:inherit;font-weight:bold}
 .limit-warning-icon{flex:none;font-size:16px;line-height:1.2}
 .msg.think{color:#d97757}
-#menu{margin:0 12px;border:1px solid #3a3a3a;border-radius:8px;background:#202020;max-height:200px;overflow-y:auto}
+#menu{margin:0 12px;border:1px solid #3a3a3a;border-radius:8px;background:#202020;flex-shrink:0;max-height:min(380px,55dvh);overflow-y:auto;overscroll-behavior:contain}
 #menu div{padding:7px 10px;cursor:pointer;display:flex;gap:14px}
 #menu div:hover{background:#2c2c2c}
 #menu span{color:#8a8a8a}
+@media (max-height:520px) {
+  body:has(#menu:not([hidden])) #head{display:none}
+}
 #inbox{flex-shrink:0;margin:8px 12px 0;border:1px solid #3a3a3a;border-radius:10px;padding:9px 12px;display:flex;gap:8px;align-items:center}
 #inbox .p{color:#d97757}
 #in{flex:1;background:none;border:0;color:#fff;font:inherit;outline:none;min-width:0}
@@ -107,7 +110,6 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 <script>
 const $ = s => document.querySelector(s);
 const API = '/api';
-const PREF = ['claude-haiku-5-5', 'gpt-6-luna', 'mimo-v2.6-flash'];
 const CMDS = [
   ['/models', 'выбрать модель'], ['/plans', 'тарифы и подписка'], ['/limits', 'лимиты на сегодня'],
   ['/code', 'ввести код активации'], ['/settings', 'настройки'], ['/clear', 'очистить чат'],
@@ -116,7 +118,7 @@ const CMDS = [
   ['/help', 'помощь'], ['/logout', 'выйти'],
 ];
 let token = localStorage.getItem('kc_token') || '';
-let st = null, model = PREF[0], hist = [], busy = false, stopReq = false;
+let st = null, model = '', hist = [], busy = false, stopReq = false;
 let view = 'chat', curId = null;
 const LOG = { chat: [], agent: [] };
 
@@ -269,7 +271,7 @@ function openModels() {
       else b.append(m.cap ? `  —  лимит ${m.cap} в день` : '  —  недоступна на плане');
       if (m.description) b.appendChild(el('span', 'model-description', m.description));
       b.disabled = !m.cap;
-      b.onclick = () => { model = m.id; closeM(); renderHead(); say('sys', 'Модель: ' + m.name); };
+      b.onclick = () => { closeM(); selectModel(m); };
       box.append(b);
     });
   });
@@ -357,12 +359,23 @@ function showMenu(v) {
   m.hidden = !list.length;
 }
 
+function selectModel(selected) {
+  model = selected.id;
+  try { localStorage.setItem('kc_model_' + st.email, model); } catch {}
+  renderHead();
+  say('sys', 'Модель: ' + selected.name);
+}
+
 async function enter() {
   st = await call('/me');
   $('#auth').hidden = true; $('#head').hidden = false; $('#log').hidden = false;
   $('#inbox').hidden = false; $('#status').hidden = false;
-  const ok = id => st.models.some(m => m.id === id && m.cap);
-  if (!ok(model)) model = PREF.find(ok) || (st.models.find(m => m.cap) || {}).id || model;
+  let savedModel;
+  try { savedModel = localStorage.getItem('kc_model_' + st.email); } catch {}
+  model = st.models.find(m => m.id === savedModel && m.cap)?.id
+    || st.models.find(m => m.free && m.cap)?.id
+    || st.models.find(m => m.cap)?.id
+    || '';
   renderHead();
   if (!$('#log').childElementCount) say('sys', 'Добро пожаловать в Kiony Code. Напиши запрос или / для команд.');
   $('#in').focus();
@@ -414,7 +427,7 @@ async function command(line) {
     const m = st.models.find(x => x.id === arg);
     if (!m) return say('err', 'Нет такой модели. Открой /models');
     if (!m.cap) return say('err', `${m.name} недоступна на плане ${st.planName}`);
-    model = m.id; renderHead(); return say('sys', 'Модель: ' + m.name);
+    return selectModel(m);
   }
   if (c === '/code') {
     const j = await call('/code', { code: arg });

@@ -7,8 +7,9 @@ import { db, StorageConfigurationError } from '../../lib/store.mjs';
 export const config = { path: '/api/*' };
 
 const json = (status, body) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
-const modelsByPrice = Object.entries(MODELS).sort(([, a], [, b]) =>
-  Number(Boolean(b.free)) - Number(Boolean(a.free)) || a.output - b.output || a.input - b.input
+const priceBand = model => model.free ? 0 : model.output < 200 ? 1 : model.output < 1000 ? 2 : 3;
+const orderedModels = Object.entries(MODELS).sort(([, a], [, b]) =>
+  priceBand(a) - priceBand(b) || a.capability - b.capability || a.output - b.output || a.input - b.input
 );
 const hashPw = (pw, salt) => crypto.scryptSync(pw, salt, 32).toString('hex');
 const loadUser = email => db().get(`u:${email}`, { type: 'json' });
@@ -58,7 +59,7 @@ async function me(req) {
     usage,
     freeLimits,
     freeUsage: { r: freeUsage.r, t: freeUsage.t },
-    models: modelsByPrice.map(([id, m]) => ({
+    models: orderedModels.map(([id, m]) => ({
       id, name: m.name, description: m.description, free: Boolean(m.free), outputPrice: m.output / 1000,
       cap: m.free ? freeLimits.req : m.caps[plan] || 0,
     })),
