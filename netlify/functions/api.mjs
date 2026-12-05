@@ -49,14 +49,18 @@ async function me(req) {
   const { plan, per, until } = effective(await loadUser(email));
   const p = PLANS[plan];
   const freeLimits = FREE_MODEL_LIMITS[plan];
-  const [usage, freeUsage] = await Promise.all([dailyUsage(email), dailyUsage(email, true)]);
+  const [usage, freeUsage, plusUsage] = await Promise.all([
+    dailyUsage(email),
+    dailyUsage(email, true),
+    dailyUsage(email, 'plus'),
+  ]);
   return json(200, {
     email,
     planName: p.name,
     per,
     until,
     limits: { req: p.req, tok: p.tok, bud: p.bud[per], inTok: p.inTok, maxTok: p.maxTok },
-    usage,
+    usage: { ...usage, m: { ...usage.m, ...plusUsage.m } },
     freeLimits,
     freeUsage: { r: freeUsage.r, t: freeUsage.t },
     models: orderedModels.map(([id, m]) => ({
