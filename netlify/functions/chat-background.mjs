@@ -1,5 +1,5 @@
 import { MODELS } from '../../lib/models.mjs';
-import { FREE_MODEL_LIMITS, PLANS, effective } from '../../lib/plans.mjs';
+import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PLANS, effective } from '../../lib/plans.mjs';
 import { dailyUsageKeys, reserveQuota, settleQuota } from '../../lib/quota.mjs';
 import { db } from '../../lib/store.mjs';
 
@@ -138,8 +138,13 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const selected = typeof model === 'string' && Object.hasOwn(MODELS, model) ? MODELS[model] : undefined;
     if (!selected) throw new Error('Такой модели нет');
     const { plan: tier, per: period } = effective(await store.get(`u:${email}`, { type: 'json' }));
-    const keys = dailyUsageKeys(email, selected.free);
-    const plan = selected.free ? { ...FREE_MODEL_LIMITS[tier], bud: { m: 0, w: 0 } } : PLANS[tier];
+    const pool = selected.free ? 'free' : selected.provider === 'coarena' ? 'plus' : false;
+    const keys = dailyUsageKeys(email, pool);
+    const plan = selected.free
+      ? { ...FREE_MODEL_LIMITS[tier], bud: { m: 0, w: 0 }, name: PLANS[tier].name }
+      : selected.provider === 'coarena'
+        ? { ...PLUS_MODEL_LIMITS[tier], name: PLANS[tier].name }
+        : PLANS[tier];
     const cap = selected.free ? plan.req : selected.caps[tier];
     if (!cap) throw new Error(`${selected.name} недоступна на плане ${plan.name}`);
 
@@ -209,7 +214,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     if (substitution) {
       let message = `Coarena ответила моделью ${substitution.name} на запрос к ${selected.name}.`;
       if (substitution.reason === 'cost_routing') message += ' Coarena выбрала более дешёвую модель.';
-      if (substitution.reason === 'provider_restricted') message += ' Поставщик выбранной модели отключён для этого аккаунта Coarena.';
+      if (substitution.reason === 'provider_restricted') message += ' Поставщик исходной модели отключён для этого аккаунта Coarena.';
       throw new Error(message);
     }
 
