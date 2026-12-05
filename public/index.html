@@ -138,6 +138,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
   <div class="t">Kiony Code</div>
   <input id="em" class="f" type="email" placeholder="почта" autocomplete="email">
   <input id="pw" class="f" type="password" placeholder="пароль (от 6 символов)" autocomplete="current-password">
+  <input id="email-code" class="f" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="код из письма" aria-label="Код из письма" hidden>
   <button id="login">Войти</button>
   <button id="reg" class="g">Регистрация</button>
   <div id="aerr"></div>
@@ -542,6 +543,50 @@ function openPlans() {
   });
 }
 
+function openOwnerAccounts() {
+  modal('Аккаунты', box => {
+    const key = el('input', 'f');
+    key.type = 'password';
+    key.placeholder = 'Ключ панели';
+    key.setAttribute('aria-label', 'Ключ панели');
+    const load = el('button', 'tbtn', 'Показать аккаунты');
+    const result = el('div');
+    const more = el('button', 'tbtn', 'Следующая страница');
+    more.hidden = true;
+    let next = null;
+
+    async function show(offset) {
+      load.disabled = more.disabled = true;
+      try {
+        const page = await call('/owner/accounts', { key: key.value, offset });
+        result.replaceChildren(el('strong', null, `Аккаунтов: ${page.total}`));
+        for (const account of page.accounts) {
+          const row = el('div', 'row');
+          row.append(el('strong', null, `${account.email} · ${account.plan}`));
+          if (!account.verified) row.append(el('div', 'hintp', 'Почта не подтверждена'));
+          for (const [group, label] of [['free', 'Free'], ['plus', 'Plus'], ['other', 'Остальные модели']]) {
+            const q = account[group];
+            const budget = q.budget === undefined ? '' : ` · $${q.cost.toFixed(4)}/${q.budget}`;
+            row.append(el('div', 'plan-quota quota-' + group,
+              `${label} · запросы ${q.requests}/${q.requestLimit} · токены ${q.tokens}/${q.tokenLimit}${budget}`));
+          }
+          result.append(row);
+        }
+        next = page.next;
+        more.hidden = next === null;
+      } catch (error) {
+        result.replaceChildren(el('div', 'msg err', error.message));
+        more.hidden = true;
+      } finally {
+        load.disabled = more.disabled = false;
+      }
+    }
+    load.onclick = () => show(0);
+    more.onclick = () => show(next);
+    box.append(key, load, result, more);
+  });
+}
+
 function openSettings() {
   modal('Настройки', box => {
     box.append(el('div', 'row', `Аккаунт: ${st.email}`));
@@ -551,6 +596,11 @@ function openSettings() {
     const b = el('button', 'tbtn', 'Выйти из аккаунта');
     b.onclick = () => { closeM(); logout(); };
     box.append(a, b);
+    if (st.ownerPanel) {
+      const accounts = el('button', 'tbtn', 'Аккаунты и расход за сегодня');
+      accounts.onclick = openOwnerAccounts;
+      box.append(accounts);
+    }
 
   });
 }
@@ -634,13 +684,37 @@ async function enter() {
   $('#in').focus();
 }
 
+let verificationEmail;
+let authPending = false;
+
 async function auth(action) {
+  if (authPending) return;
+  authPending = true;
   $('#aerr').textContent = '';
+  const codeField = $('#email-code');
+  const email = $('#em').value.trim().toLowerCase();
   try {
-    const j = await call('/auth', { action, email: $('#em').value, password: $('#pw').value });
-    token = j.token; localStorage.setItem('kc_token', token);
+    const verificationCode = action === 'register' && verificationEmail === email
+      ? codeField.value.trim() || undefined : undefined;
+    const j = await call('/auth', { action, email, password: $('#pw').value, verificationCode });
+    if (j.verificationRequired) {
+      verificationEmail = email;
+      codeField.hidden = false;
+      codeField.value = '';
+      $('#reg').textContent = 'Подтвердить почту';
+      $('#aerr').textContent = 'Код отправлен. Проверь почту. Чтобы отправить его заново, оставь поле пустым.';
+      codeField.focus();
+      return;
+    }
+    token = j.token;
+    localStorage.setItem('kc_token', token);
+    codeField.value = '';
     await enter();
-  } catch (e) { $('#aerr').textContent = e.message; }
+  } catch (e) {
+    $('#aerr').textContent = e.message;
+  } finally {
+    authPending = false;
+  }
 }
 
 function separateUsageLine() {
@@ -823,6 +897,13 @@ $('#mask').onclick = e => { if (e.target.id === 'mask') closeM(); };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && busy) stopReq = true; });
 $('#login').onclick = () => auth('login');
 $('#reg').onclick = () => auth('register');
+$('#email-code').addEventListener('keydown', event => { if (event.key === 'Enter') auth('register'); });
+$('#em').addEventListener('input', () => {
+  if ($('#em').value.trim().toLowerCase() === verificationEmail) return;
+  $('#email-code').hidden = true;
+  $('#email-code').value = '';
+  $('#reg').textContent = 'Регистрация';
+});
 $('#pw').addEventListener('keydown', e => { if (e.key === 'Enter') auth('login'); });
 const mascot = $('.mascot');
 const reduceMascotMotion = matchMedia('(prefers-reduced-motion: reduce)');

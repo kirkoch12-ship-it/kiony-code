@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { MODELS } from '../../lib/models.mjs';
 import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PLANS, effective } from '../../lib/plans.mjs';
+import { verifyRegistration } from '../../lib/email-verification.mjs';
 import { dailyUsage } from '../../lib/quota.mjs';
 import { db, StorageConfigurationError } from '../../lib/store.mjs';
 
@@ -23,17 +24,22 @@ async function userOf(req) {
 }
 
 async function auth(req) {
-  const { action, email: raw, password } = await req.json();
+  const { action, email: raw, password, verificationCode } = await req.json();
   const email = String(raw || '').trim().toLowerCase();
   const pw = String(password || '');
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(400, { error: 'Неверная почта' });
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(400, { error: 'Неверная почта' });
   if (pw.length < 6) return json(400, { error: 'Пароль от 6 символов' });
 
   const user = await loadUser(email);
   if (action === 'register') {
     if (user) return json(409, { error: 'Такой аккаунт уже есть. Нажми «Войти»' });
+    const proof = await verifyRegistration(db(), email, verificationCode);
+    if (!proof.body.verified) return json(proof.status, proof.body);
     const salt = crypto.randomBytes(16).toString('hex');
-    await saveUser(email, { salt, hash: hashPw(pw, salt), plan: 0, per: 'm', until: 0 });
+    const created = await db().setJSON(`u:${email}`, {
+      salt, hash: hashPw(pw, salt), plan: 0, per: 'm', until: 0, emailVerified: true,
+    }, { onlyIfNew: true });
+    if (!created.modified) return json(409, { error: 'Такой аккаунт уже есть. Нажми «Войти»' });
   } else {
     if (!user) return json(404, { error: 'Аккаунта нет. Сначала зарегистрируйся' });
     if (hashPw(pw, user.salt) !== user.hash) return json(401, { error: 'Неверный пароль' });
@@ -41,6 +47,44 @@ async function auth(req) {
   const token = crypto.randomBytes(24).toString('hex');
   await db().set(`s:${token}`, email);
   return json(200, { token, email });
+}
+
+const ownerEmail = 'kirkoch12@gmail.com';
+const ownerPanelEnabled = email => email === ownerEmail && Boolean(process.env.OWNER_PANEL_KEY?.trim());
+
+async function ownerAccounts(req) {
+  const email = await userOf(req);
+  if (!ownerPanelEnabled(email)) return json(403, { error: 'Нет доступа' });
+  const { key, offset } = await req.json();
+  const secret = process.env.OWNER_PANEL_KEY.trim();
+  const hash = value => crypto.createHash('sha256').update(value).digest();
+  if (typeof key !== 'string' || key.length > 256 || !crypto.timingSafeEqual(hash(key), hash(secret))) {
+    return json(403, { error: 'Неверный ключ панели' });
+  }
+  const start = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
+  const store = db();
+  const { blobs } = await store.list({ prefix: 'u:' });
+  const entries = blobs.sort((a, b) => a.key.localeCompare(b.key)).slice(start, start + 20);
+  const accounts = await Promise.all(entries.map(async ({ key }) => {
+    const address = key.slice(2);
+    const [user, free, plus, other] = await Promise.all([
+      loadUser(address), dailyUsage(address, 'free'), dailyUsage(address, 'plus'), dailyUsage(address),
+    ]);
+    if (!user) return null;
+    const { plan, per } = effective(user);
+    const summarize = (usage, limits) => ({
+      requests: usage.r, tokens: usage.t, cost: usage.c,
+      requestLimit: limits.req, tokenLimit: limits.tok, budget: limits.bud?.[per],
+    });
+    return {
+      email: address, plan: PLANS[plan].name, verified: user.emailVerified === true,
+      free: summarize(free, FREE_MODEL_LIMITS[plan]),
+      plus: summarize(plus, PLUS_MODEL_LIMITS[plan]),
+      other: summarize(other, PLANS[plan]),
+    };
+  }));
+  return json(200, { total: blobs.length, accounts: accounts.filter(Boolean),
+    next: start + entries.length < blobs.length ? start + entries.length : null });
 }
 
 async function me(req) {
@@ -58,6 +102,7 @@ async function me(req) {
   return json(200, {
     email,
     planName: p.name,
+    ownerPanel: ownerPanelEnabled(email),
     savedChats: p.savedChats,
     per,
     until,
@@ -142,6 +187,7 @@ async function code(req) {
 
 export async function handleApi(req, path, startChat = startNetlifyChat) {
   try {
+    if (path === '/api/owner/accounts' && req.method === 'POST') return await ownerAccounts(req);
     if (path === '/api/auth') return await auth(req);
     if (path === '/api/me') return await me(req);
     if (path === '/api/chat') return await chatStart(req, startChat);
