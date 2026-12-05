@@ -76,7 +76,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .model-description{display:block;margin-top:4px;color:#aaa;font-size:.9em;line-height:1.35}
 .model-free,.model-plus{display:inline-block;margin-left:8px;padding:1px 6px;border-radius:5px;font-weight:bold}
 .model-free{background:#173a28;color:#8ce4aa}
-.model-plus{background:#392c54;color:#ddc7ff}
+.model-plus{display:table;margin:4px 0 0;background:#392c54;color:#ddc7ff}
 .tier-free{--tier-accent:#8ce4aa}
 .tier-low{--tier-accent:#f5d47d}
 .tier-medium{--tier-accent:#ffb477}
@@ -86,8 +86,9 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .model-option:hover{border-left-color:var(--tier-accent)}
 .row.plan-row{color:var(--tier-accent);display:flex;gap:8px}
 .plan-marker{color:#fff;flex:0 0 1em}
-#h4{color:#8ce4aa}
-#h5{color:#ddc7ff}
+#h4,.msg.quota-free{color:#8ce4aa}
+#h5,.msg.quota-plus{color:#ddc7ff}
+#h3,.msg.quota-other{color:#adc9f9}
 .hintp{color:#8a8a8a;font-size:13px;margin-top:10px}
 </style>
 </head>
@@ -418,7 +419,7 @@ function openModels() {
       if (m.free) b.append(el('span', 'model-free', 'Free'));
       else b.append(m.cap ? `  —  лимит ${m.cap} в день` : '  —  недоступна на плане');
       if (m.vision) b.append(el('span', 'model-vision', 'Картинки'));
-      if (m.plus) b.append(el('span', 'model-plus', 'Квота моделей Плюс'));
+      if (m.plus) b.append(el('span', 'model-plus', 'Квота моделей Plus'));
       if (m.description) b.appendChild(el('span', 'model-description', m.description));
       b.disabled = !m.cap;
       b.onclick = () => { closeM(); selectModel(m); };
@@ -594,7 +595,7 @@ async function pollTask(id, want) {
 function separateUsageLine() {
   const { plusLimits: limits, plusUsage: usage } = st;
   if (!limits || !usage) return '';
-  return `Квота моделей Плюс · запросы ${usage.r}/${limits.req} · токены ${usage.t}/${limits.tok} · $${usage.c.toFixed(4)}/${limits.bud} в день`;
+  return `Модели Plus · запросы ${usage.r}/${limits.req} · токены ${usage.t}/${limits.tok} · $${usage.c.toFixed(4)}/${limits.bud} в день`;
 }
 
 function freeUsageLine() {
@@ -612,14 +613,13 @@ async function command(line) {
   if (c === '/limits') {
     await refresh();
     const l = st.limits, u = st.usage;
-    const lines = [`Остальные модели · план ${st.planName} · запросы ${u.r}/${l.req}, токены ${u.t}/${l.tok}, расход $${u.c.toFixed(5)}/${l.bud} в день. Сообщение до ${l.inTok} токенов, ответ до ${l.maxTok}.`];
+    if (st.freeLimits) say('quota-free', `${freeUsageLine()}. Сообщение до ${st.freeLimits.inTok} токенов, ответ до ${st.freeLimits.maxTok}. Квота общая для моделей с меткой Free.`);
     const separateQuota = separateUsageLine();
     if (separateQuota) {
       const names = st.models.filter(m => m.plus).map(m => m.name).join(', ');
-      lines.unshift(`${separateQuota}. Модели: ${names}. Сообщение до ${st.plusLimits.inTok} токенов, ответ до ${st.plusLimits.maxTok}.`);
+      say('quota-plus', `${separateQuota}. Модели: ${names}. Сообщение до ${st.plusLimits.inTok} токенов, ответ до ${st.plusLimits.maxTok}.`);
     }
-    if (st.freeLimits) lines.unshift(`${freeUsageLine()}. Сообщение до ${st.freeLimits.inTok} токенов, ответ до ${st.freeLimits.maxTok}. Квота общая для моделей с меткой Free.`);
-    return say('sys', lines.join('\n'));
+    return say('quota-other', `Остальные модели · план ${st.planName} · запросы ${u.r}/${l.req}, токены ${u.t}/${l.tok}, расход $${u.c.toFixed(5)}/${l.bud} в день. Сообщение до ${l.inTok} токенов, ответ до ${l.maxTok}.`);
   }
   if (c === '/model') {
     const m = st.models.find(x => x.id === arg);
