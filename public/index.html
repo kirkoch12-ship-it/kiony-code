@@ -116,6 +116,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
     <div id="h1" class="s"></div>
     <div id="h2" class="s"></div>
     <div id="h4" class="s" hidden></div>
+    <div id="h5" class="s" hidden></div>
     <div id="h3" class="s"></div>
   </div>
 </div>
@@ -376,6 +377,9 @@ function renderHead() {
   $('#h3').textContent = `Остальные модели · запросы ${u.r}/${l.req} · токены ${u.t}/${l.tok} · $${u.c.toFixed(4)}/${l.bud} в день`;
   $('#h4').hidden = !st.freeLimits;
   if (st.freeLimits) $('#h4').textContent = freeUsageLine();
+  const separateQuota = separateUsageLine();
+  $('#h5').hidden = !separateQuota;
+  $('#h5').textContent = separateQuota;
   $('#stL').textContent = `план ${st.planName} · ${modelName}`;
 }
 
@@ -411,6 +415,7 @@ function openModels() {
       if (m.free) b.append(el('span', 'model-free', 'Free'));
       else b.append(m.cap ? `  —  лимит ${m.cap} в день` : '  —  недоступна на плане');
       if (m.vision) b.append(el('span', 'model-vision', 'Картинки'));
+      if (m.plus) b.append(el('span', 'model-description', 'Отдельная дневная квота'));
       if (m.description) b.appendChild(el('span', 'model-description', m.description));
       b.disabled = !m.cap;
       b.onclick = () => { closeM(); selectModel(m); };
@@ -583,6 +588,12 @@ async function pollTask(id, want) {
   return null;
 }
 
+function separateUsageLine() {
+  const { plusLimits: limits, plusUsage: usage } = st;
+  if (!limits || !usage) return '';
+  return `Отдельная квота · запросы ${usage.r}/${limits.req} · токены ${usage.t}/${limits.tok} · $${usage.c.toFixed(4)}/${limits.bud} в день`;
+}
+
 function freeUsageLine() {
   const { freeUsage: u, freeLimits: l } = st;
   return `Модели Free · запросы ${u.r}/${l.req} · токены ${u.t}/${l.tok} в день`;
@@ -599,6 +610,11 @@ async function command(line) {
     await refresh();
     const l = st.limits, u = st.usage;
     const lines = [`Остальные модели · план ${st.planName} · запросы ${u.r}/${l.req}, токены ${u.t}/${l.tok}, расход $${u.c.toFixed(5)}/${l.bud} в день. Сообщение до ${l.inTok} токенов, ответ до ${l.maxTok}.`];
+    const separateQuota = separateUsageLine();
+    if (separateQuota) {
+      const names = st.models.filter(m => m.plus).map(m => m.name).join(', ');
+      lines.unshift(`${separateQuota}. Модели: ${names}. Сообщение до ${st.plusLimits.inTok} токенов, ответ до ${st.plusLimits.maxTok}.`);
+    }
     if (st.freeLimits) lines.unshift(`${freeUsageLine()}. Сообщение до ${st.freeLimits.inTok} токенов, ответ до ${st.freeLimits.maxTok}. Квота общая для моделей с меткой Free.`);
     return say('sys', lines.join('\n'));
   }
