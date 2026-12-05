@@ -16,7 +16,7 @@ async function checkFreePricing(base, modelId) {
   const pricing = Array.isArray(catalog?.data) && catalog.data.find(model => model.id === modelId)?.pricing;
   const isZero = rate => /^0(?:\.0+)?$/.test(String(rate));
   if (!isZero(pricing?.input) || !isZero(pricing?.output) || pricing.input_tiers || pricing.output_tiers || pricing.varies_by_provider) {
-    throw new Error('Модель недоступна: не удалось подтвердить нулевую цену в Vercel AI Gateway');
+    throw new Error('Модель недоступна: не удалось подтвердить нулевую цену');
   }
 }
 
@@ -151,8 +151,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const attached = prepareAttachment(attachment, selected);
     const provider = PROVIDERS[selected.provider];
     const base = provider.base(), apiKey = provider.key();
-    if (selected.provider === 'gateway' && !apiKey) throw new Error('Модель недоступна до подключения Vercel AI Gateway в настройках сайта');
-    if (!base || !apiKey) throw new Error(`Не настроен адрес или ключ провайдера ${selected.provider} в настройках сайта`);
+    if (!base || !apiKey) throw new Error('Модель пока недоступна из-за настроек сайта.');
 
     const prepared = prepareMessages(messages, plan.inTok, selected.historyAsTranscript);
     if (attached?.type === 'text') {
@@ -206,17 +205,16 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const settled = await settleQuota(store, keys.current, jobId, { ...usage, rejected });
     if (!settled) throw new Error('Не удалось подтвердить дневной расход');
     if (settled.exceeded) throw new Error('Провайдер превысил выделенный лимит. Ответ остановлен');
-    if (unavailable) {
-      const requestId = typeof providerError === 'string' && providerError.match(/\(request id: [\w-]+\)/i)?.[0];
-      throw new Error(`${selected.name} временно недоступна в CometAPI. Попробуй позже.${requestId ? ` ${requestId}` : ''}`);
+    if (unavailable || !response.ok || result?.error) {
+      if (/at capacity|overloaded/i.test(String(providerError)) || response.status === 503) {
+        throw new Error('Модель сейчас перегружена. Попробуй чуть позже.');
+      }
+      if (response.status === 429) throw new Error('Слишком много запросов к модели. Попробуй чуть позже.');
+      if ([401, 402, 403, 404].includes(response.status)) throw new Error('Модель сейчас недоступна. Выбери другую через /models.');
+      if (response.status === 400 || response.status === 422) throw new Error('Модель отклонила запрос. Попробуй сократить сообщение или проверить вложение.');
+      throw new Error('Не удалось получить ответ модели. Попробуй чуть позже.');
     }
-    if (!response.ok || result?.error) throw new Error(providerError || `Ошибка модели ${response.status}`);
-    if (substitution) {
-      let message = `Coarena ответила моделью ${substitution.name} на запрос к ${selected.name}.`;
-      if (substitution.reason === 'cost_routing') message += ' Coarena выбрала более дешёвую модель.';
-      if (substitution.reason === 'provider_restricted') message += ' Поставщик исходной модели отключён для этого аккаунта Coarena.';
-      throw new Error(message);
-    }
+    if (substitution) throw new Error('Ответ получен от другой модели. Попробуй ещё раз или выбери другую через /models.');
 
     const choice = result?.choices?.[0];
     const reply = choice?.message?.content;
