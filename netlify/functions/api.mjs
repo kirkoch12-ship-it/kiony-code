@@ -265,7 +265,7 @@ async function job(req) {
   const id = new URL(req.url).searchParams.get('id') || '';
   const j = await db().get(`job:${id}`, { type: 'json' });
   if (!j || j.email !== email) return json(404, { error: 'Нет такого ответа' });
-  return json(200, { status: j.status, reply: j.reply, error: j.error, limit: j.limit });
+  return json(200, { status: j.status, reply: j.reply, reasoningText: j.reasoningText, error: j.error, limit: j.limit });
 }
 
 // CODE_LIST задаётся на сервере в формате {"КОД":"1:m"}.

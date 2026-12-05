@@ -176,6 +176,9 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 #h5,.msg.quota-plus,.plan-quota.quota-plus{color:#ddc7ff}
 #h3,.msg.quota-other,.plan-quota.quota-other{color:#adc9f9}
 .hintp{color:#8a8a8a;font-size:13px;margin-top:10px}
+.reply-reasoning{margin:0 0 10px;padding:8px 10px;border:1px solid #414141;border-radius:8px;color:#bcbcbc}
+.reply-reasoning summary{cursor:pointer}
+.reply-reasoning div{margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -450,6 +453,12 @@ async function readAttachment(file) {
   }
 }
 
+function reasoningDetails(text) {
+  const details = el('details', 'reply-reasoning');
+  details.append(el('summary', null, 'Рассуждения модели'), el('div', null, text));
+  return details;
+}
+
 function drawLine(m) {
   const d = el('div', 'msg ' + m.cls, m.img ? null : m.text);
   if (m.modelName) d.append(el('span', 'model-accent tier-' + m.modelTier, m.modelName));
@@ -472,6 +481,7 @@ function drawLine(m) {
     addReplyDownloads(d, m);
     d.append(copyReplyButton(m.text));
   }
+  if (m.reasoningText) d.prepend(reasoningDetails(m.reasoningText));
   if (/^data:image\/(png|jpeg);base64,/.test(m.attachmentPhoto || '')) {
     const photo = el('img', 'attachment-photo');
     photo.src = m.attachmentPhoto;
@@ -510,7 +520,7 @@ function openChat(x) {
   hist = x.msgs.slice(); curId = x.id;
   logLines = hist.map(h => h.img
     ? { cls: 'bot', img: h.img }
-    : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content, attachmentName: h.attachmentName, attachmentPhoto: h.attachmentPhoto, editName: h.editName, limit: h.limit, fileText: h.fileText });
+    : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content, attachmentName: h.attachmentName, attachmentPhoto: h.attachmentPhoto, editName: h.editName, limit: h.limit, fileText: h.fileText, reasoningText: h.reasoningText });
   draw();
   say('hint', `Открыт чат: ${x.title}`);
 }
@@ -1000,8 +1010,15 @@ async function run(text) {
       if (res.status !== 'pending') break;
       if (Date.now() - t0 > 170000) throw new Error('истекло время ожидания ответа. Выбери другую модель: /models');
     }
-    if (res.status === 'error') throw new Error(res.error);
     if (stopReq || hist !== requestHistory) throw new Error('остановлено');
+    if (res.status === 'error') {
+      if (res.reasoningText) {
+        const line = { cls: 'sys', text: '', reasoningText: res.reasoningText };
+        logLines.push(line);
+        drawLine(line);
+      }
+      throw new Error(res.error);
+    }
     const editName = attachment?.type === 'text' ? attachment.name : continuation ? previousReply.editName : undefined;
     let fileText;
     if (continuation && previousReply.limit) {
@@ -1017,10 +1034,10 @@ async function run(text) {
         fileText = previousText + suffix;
       }
     }
-    hist.push({ role: 'assistant', content: res.reply, editName, limit: res.limit, fileText });
+    hist.push({ role: 'assistant', content: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText });
     saveChat();
     sp.remove();
-    const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit, fileText };
+    const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText };
     logLines.push(replyLine);
     drawLine(replyLine);
     $('#log').scrollTop = 1e9;

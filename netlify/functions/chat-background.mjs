@@ -225,10 +225,16 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const choice = result?.choices?.[0];
     const reply = choice?.message?.content;
     const limit = ['length', 'max_tokens'].includes(choice?.finish_reason) ? reservation.limit : undefined;
-    if (typeof reply !== 'string' || !reply.trim()) {
-      throw new Error(limit ? 'Лимит генерации исчерпан. Модель не вернула текст, расход учтён. Попробуй попросить первую часть отдельно.' : 'Модель не вернула текст ответа');
+    const explanation = choice?.message?.reasoning_content ?? choice?.message?.reasoning;
+    const reasoningText = typeof explanation === 'string' ? explanation.trim() : undefined;
+    const unfinishedFence = limit && typeof reply === 'string' && /^[`~]{1,2}$|^(?:`{3,}|~{3,})[\w.+-]*(?:[ \t]+[^\r\n]+)?$/.test(reply.trim());
+    if (typeof reply !== 'string' || !reply.trim() || unfinishedFence) {
+      await put({ status: 'error', reasoningText, error: limit
+        ? 'Лимит генерации закончился до содержательного ответа. Расход учтён. Попробуй запросить небольшой первый шаг или снизить уровень рассуждений, если он доступен.'
+        : 'Модель не вернула текст ответа' });
+      return;
     }
-    await put({ status: 'done', reply, limit });
+    await put({ status: 'done', reply, limit, reasoningText });
   } catch (error) {
     await put({ status: 'error', error: error.message });
   }
