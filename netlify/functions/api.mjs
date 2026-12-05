@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { MODELS } from '../../lib/models.mjs';
-import { FREE_MODEL_LIMITS, PLANS, effective } from '../../lib/plans.mjs';
+import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PLANS, effective } from '../../lib/plans.mjs';
 import { dailyUsage } from '../../lib/quota.mjs';
 import { db, StorageConfigurationError } from '../../lib/store.mjs';
 
@@ -49,6 +49,7 @@ async function me(req) {
   const { plan, per, until } = effective(await loadUser(email));
   const p = PLANS[plan];
   const freeLimits = FREE_MODEL_LIMITS[plan];
+  const plus = PLUS_MODEL_LIMITS[plan];
   const [usage, freeUsage, plusUsage] = await Promise.all([
     dailyUsage(email),
     dailyUsage(email, true),
@@ -63,8 +64,11 @@ async function me(req) {
     usage: { ...usage, m: { ...usage.m, ...plusUsage.m } },
     freeLimits,
     freeUsage: { r: freeUsage.r, t: freeUsage.t },
+    plusLimits: { req: plus.req, tok: plus.tok, bud: plus.bud[per], inTok: plus.inTok, maxTok: plus.maxTok },
+    plusUsage: { r: plusUsage.r, t: plusUsage.t, c: plusUsage.c },
     models: orderedModels.map(([id, m]) => ({
-      id, name: m.name, description: m.description, free: Boolean(m.free), outputPrice: m.output / 1000,
+      id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus),
+      outputPrice: m.output / 1000,
       reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, vision: Boolean(m.vision),
       cap: m.free ? freeLimits.req : m.caps[plan] || 0,
     })),
@@ -100,7 +104,7 @@ async function chatStart(req, startChat) {
 // Проверка готовности ответа
 async function job(req) {
   const email = await userOf(req);
-  if (!email) return json(401, { error: 'Нужен вход' });
+  if (!email) return json(404, { error: 'Нет такого ответа' });
   const id = new URL(req.url).searchParams.get('id') || '';
   const j = await db().get(`job:${id}`, { type: 'json' });
   if (!j || j.email !== email) return json(404, { error: 'Нет такого ответа' });
