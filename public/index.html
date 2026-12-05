@@ -150,14 +150,13 @@ const API = '/api';
 const CMDS = [
   ['/models', 'выбрать модель'], ['/plans', 'тарифы и подписка'], ['/limits', 'лимиты на сегодня'],
   ['/code', 'ввести код активации'], ['/settings', 'настройки'], ['/clear', 'очистить чат'],
-  ['/agent', 'вкладка агента Telegram'], ['/chat', 'обычный чат'], ['/history', 'сохранённые чаты'], ['/open', 'открыть чат из истории'], ['/new', 'новый чат'],
-  ['/chats', 'чаты для агента'], ['/write', 'черновик через агента'], ['/send', 'отправить черновик'], ['/cancel', 'отменить черновик'],
+  ['/history', 'сохранённые чаты'], ['/open', 'открыть чат из истории'], ['/new', 'новый чат'],
   ['/help', 'помощь'], ['/logout', 'выйти'],
 ];
 let token = localStorage.getItem('kc_token') || '';
 let st = null, model = '', hist = [], busy = false, stopReq = false;
-let view = 'chat', curId = null;
-const LOG = { chat: [], agent: [] };
+let curId = null;
+let logLines = [];
 
 const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
 function copyReplyButton(reply) {
@@ -332,11 +331,11 @@ function drawLine(m) {
   if (m.attachmentName) d.append(el('div', 'model-description', '📎 ' + m.attachmentName));
   $('#log').appendChild(d);
 }
-function draw() { $('#log').innerHTML = ''; LOG[view].forEach(drawLine); $('#log').scrollTop = 1e9; }
-const say = (cls, text, v = view, offer, selectedModel) => {
+function draw() { $('#log').innerHTML = ''; logLines.forEach(drawLine); $('#log').scrollTop = 1e9; }
+const say = (cls, text, offer, selectedModel) => {
   const line = { cls, text, offer, modelName: selectedModel?.name, modelTier: selectedModel && modelTier(selectedModel) };
-  LOG[v].push(line);
-  if (v === view) { drawLine(line); $('#log').scrollTop = 1e9; }
+  logLines.push(line);
+  drawLine(line); $('#log').scrollTop = 1e9;
 };
 
 // Сохранённые чаты (в браузере, отдельно для каждого аккаунта). Free — 3 последних, платные — до 100.
@@ -358,57 +357,21 @@ function saveChat() {
 function openChat(x) {
   stopReq = true;
   setAttachment(undefined);
-  hist = x.msgs.slice(); curId = x.id; view = 'chat';
-  LOG.chat = hist.map(h => h.img
+  hist = x.msgs.slice(); curId = x.id;
+  logLines = hist.map(h => h.img
     ? { cls: 'bot', img: h.img }
     : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content, attachmentName: h.attachmentName, editName: h.editName, limit: h.limit, fileText: h.fileText });
   draw();
   say('hint', `Открыт чат: ${x.title}`);
 }
 
-// Агент Telegram: команды и ответы идут во вкладку «агент», а не в обычный чат
 // Обновить счётчики (запросы, токены, расход) с сервера
 async function refresh() {
   try { st = await call('/me'); renderHead(); } catch (e) {}
 }
 
-async function agentCmd(c, arg) {
-  const A = (cls, text) => say(cls, text, 'agent');
-  if (c === '/chats') {
-    const { dialogs } = await call('/chats');
-    if (!dialogs.length) return A('sys', 'Чатов пока нет. Запусти агента на устройстве (токен в /settings).');
-    return dialogs.forEach((d, i) => A('sys', `${i}. ${d.title} · ${d.type === 'user' ? 'личный' : d.type === 'group' ? 'группа' : 'канал'}${d.canPost ? '' : ' · писать нельзя'}`));
-  }
-  if (c === '/write') {
-    const m = arg.match(/^(\d+)\s+([\s\S]+)$/);
-    if (!m) return A('err', 'Формат: /write НОМЕР что написать (номер из /chats)');
-    const { id } = await call('/task/new', { index: Number(m[1]), instruction: m[2], model });
-    const short = id.slice(0, 8);
-    taskIds[short] = id;
-    A('sys', `Задача ${short}: агент читает переписку и готовит черновик…`);
-    pollTask(id, 'draft')
-      .then(t => { refresh(); if (t) { A('bot', t.draft); A('hint', `Отправить: /send ${short} · Отменить: /cancel ${short}`); } })
-      .catch(e => A('err', 'Ошибка: ' + e.message));
-    return;
-  }
-  if (c === '/cancel') {
-    const id = taskIds[arg];
-    if (!id) return A('err', 'Нет такой задачи. Номер берётся из строки «Задача …».');
-    await call('/task/cancel', { id });
-    return A('sys', 'Черновик отменён');
-  }
-  // /send
-  const id = taskIds[arg];
-  if (!id) return A('err', 'Нет такой задачи. Номер берётся из строки «Задача …».');
-  await call('/task/approve', { id });
-  A('sys', 'Подтверждено. Агент отправит сообщение через несколько секунд…');
-  pollTask(id, 'sent')
-    .then(t => { refresh(); if (t) A('sys', 'Сообщение отправлено ✓'); })
-    .catch(e => A('err', 'Ошибка: ' + e.message));
-}
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-// Все запросы идут через сервер. Ключ CometAPI на странице не нужен.
 async function call(path, body) {
   const r = await fetch(API + path, {
     method: body ? 'POST' : 'GET',
@@ -442,7 +405,7 @@ function clearChat() {
   stopReq = true;
   hist = [];
   saveChat();
-  curId = null; view = 'chat'; LOG.chat = [];
+  curId = null; logLines = [];
   draw();
   say('sys', 'Чат очищен.');
 }
@@ -515,8 +478,7 @@ function openPlans() {
   });
 }
 
-async function openSettings() {
-  const tg = await call('/tg');
+function openSettings() {
   modal('Настройки', box => {
     box.append(el('div', 'row', `Аккаунт: ${st.email}`));
     box.append(el('div', 'row', `План: ${st.planName}${st.until ? ' до ' + new Date(st.until).toLocaleDateString('ru') : ''}`));
@@ -526,37 +488,6 @@ async function openSettings() {
     b.onclick = () => { closeM(); logout(); };
     box.append(a, b);
 
-    box.append(el('div', 'hintp', 'Telegram-агент. api_id и api_hash возьми на my.telegram.org → API development tools.'));
-    const apiId = el('input', 'f'); apiId.placeholder = 'api_id (число)'; apiId.value = tg.apiId || '';
-    const apiHash = el('input', 'f'); apiHash.placeholder = tg.hasHash ? 'api_hash сохранён (впиши новый, чтобы заменить)' : 'api_hash';
-    const dev = el('select', 'f');
-    [['pc', 'ПК'], ['phone', 'Телефон (Termux)']].forEach(([v, t]) => {
-      const o = el('option', null, t); o.value = v; if (tg.device === v) o.selected = true; dev.appendChild(o);
-    });
-    const consent = el('input'); consent.type = 'checkbox'; consent.checked = !!tg.consentAt;
-    const cl = el('label', 'hintp', 'Я понимаю, что Telegram может ограничить или заблокировать аккаунт за автоматизацию. Защита (паузы 30 минут, подтверждение каждого сообщения, только знакомые чаты) снижает риск, но полностью его не исключает. Ответственность за свой аккаунт беру на себя.');
-    cl.prepend(consent);
-    const save = el('button', 'tbtn', 'Сохранить Telegram');
-    save.onclick = async () => {
-      try {
-        await call('/tg', { apiId: apiId.value, apiHash: apiHash.value, device: dev.value, consent: consent.checked });
-        closeM(); say('sys', 'Настройки Telegram сохранены');
-      } catch (e) { closeM(); say('err', 'Ошибка: ' + e.message); }
-    };
-    const get = el('button', 'tbtn', 'Получить токен агента');
-    get.onclick = async () => {
-      try {
-        const { token } = await call('/agent/token', {});
-        closeM();
-        say('sys', 'Токен агента (храни как пароль): ' + token);
-        say('sys', dev.value === 'phone'
-          ? 'Телефон: установи Termux, выполни pkg install nodejs, положи файл tg-agent.mjs в папку и запусти: npm i telegram && node tg-agent.mjs'
-          : 'ПК: установи Node.js с nodejs.org, в папке с файлом tg-agent.mjs выполни: npm i telegram && node tg-agent.mjs');
-      } catch (e) { closeM(); say('err', 'Ошибка: ' + e.message); }
-    };
-    const dl = el('a', 'tbtn', 'Скачать агента (tg-agent.mjs)');
-    dl.href = '/tg-agent.mjs'; dl.download = 'tg-agent.mjs'; dl.style.textDecoration = 'none';
-    box.append(dl, apiId, apiHash, dev, cl, save, get);
   });
 }
 
@@ -620,7 +551,7 @@ function selectModel(selected) {
   model = selected.id;
   try { localStorage.setItem('kc_model_' + st.email, model); } catch {}
   renderHead();
-  say('sys', 'Модель: ', view, undefined, selected);
+  say('sys', 'Модель: ', undefined, selected);
   if (selected.reasoningLevels?.length) openReasoning(selected);
 }
 
@@ -648,20 +579,6 @@ async function auth(action) {
   } catch (e) { $('#aerr').textContent = e.message; }
 }
 
-let taskIds = {};
-async function pollTask(id, want) {
-  const t0 = Date.now();
-  while (Date.now() - t0 < 240000) {
-    await sleep(2500);
-    const t = await call('/task?id=' + encodeURIComponent(id));
-    if (t.status === want) return t;
-    if (t.status === 'error') { say('err', 'Ошибка: ' + t.error, 'agent'); return null; }
-    if (t.status === 'cancelled') return null;
-  }
-  say('err', 'Агент не ответил за 4 минуты. Проверь, что он запущен на устройстве.', 'agent');
-  return null;
-}
-
 function separateUsageLine() {
   const { plusLimits: limits, plusUsage: usage } = st;
   if (!limits || !usage) return '';
@@ -676,7 +593,6 @@ function freeUsageLine() {
 async function command(line) {
   const [c, ...r] = line.trim().split(/\s+/);
   const arg = r.join(' ');
-  if (['/chats', '/write', '/send', '/cancel'].includes(c)) return agentCmd(c, arg);
   if (c === '/models') return openModels();
   if (c === '/plans') return openPlans();
   if (c === '/settings') return openSettings();
@@ -702,40 +618,6 @@ async function command(line) {
     say('sys', `План ${j.plan} активирован`);
     return enter();
   }
-  if (c === '/chats') {
-    const { dialogs } = await call('/chats');
-    if (!dialogs.length) return say('sys', 'Чатов пока нет. Запусти агента на устройстве (токен в /settings).');
-    return dialogs.forEach((d, i) => say('sys', `${i}. ${d.title} · ${d.type === 'user' ? 'личный' : d.type === 'group' ? 'группа' : 'канал'}${d.canPost ? '' : ' · писать нельзя'}`));
-  }
-  if (c === '/write') {
-    const m = arg.match(/^(\d+)\s+([\s\S]+)$/);
-    if (!m) return say('err', 'Формат: /write НОМЕР что написать (номер из /chats)');
-    const { id } = await call('/task/new', { index: Number(m[1]), instruction: m[2], model });
-    const short = id.slice(0, 8);
-    taskIds[short] = id;
-    say('sys', `Задача ${short}: агент читает переписку и готовит черновик…`);
-    pollTask(id, 'draft')
-      .then(t => { if (t) { say('bot', t.draft); say('hint', `Отправить: /send ${short} · Отменить: /cancel ${short}`); } })
-      .catch(e => say('err', 'Ошибка: ' + e.message));
-    return;
-  }
-  if (c === '/send' || c === '/cancel') {
-    const id = taskIds[arg];
-    if (!id) return say('err', 'Нет такой задачи. Номер берётся из строки «Задача …».');
-    if (c === '/cancel') { await call('/task/cancel', { id }); return say('sys', 'Черновик отменён'); }
-    await call('/task/approve', { id });
-    say('sys', 'Подтверждено. Агент отправит сообщение через несколько секунд…');
-    pollTask(id, 'sent')
-      .then(t => { if (t) say('sys', 'Сообщение отправлено ✓'); })
-      .catch(e => say('err', 'Ошибка: ' + e.message));
-    return;
-  }
-  if (c === '/agent') {
-    view = 'agent'; draw();
-    if (!LOG.agent.length) say('hint', 'Агент: /chats, /write НОМЕР задача, /send КОД, /cancel КОД. Обычный чат: /chat', 'agent');
-    return;
-  }
-  if (c === '/chat') { view = 'chat'; return draw(); }
   if (c === '/history') {
     const list = loadChats();
     if (!list.length) return say('sys', 'Сохранённых чатов пока нет.');
@@ -750,7 +632,7 @@ async function command(line) {
   if (c === '/new') {
     saveChat();
     stopReq = true;
-    hist = []; curId = null; view = 'chat'; LOG.chat = [];
+    hist = []; curId = null; logLines = [];
     draw();
     return say('sys', 'Новый чат.');
   }
@@ -771,7 +653,7 @@ const planOffers = {
 };
 
 function showLimitWarning(text, limit) {
-  say('limit-warning', text, view, planOffers[limit]);
+  say('limit-warning', text, planOffers[limit]);
 }
 
 function showLimitErrorHelp(message) {
@@ -785,7 +667,6 @@ function showLimitErrorHelp(message) {
 }
 
 async function run(text) {
-  if (view === 'agent') return say('hint', 'Ты в агенте. Команды: /chats, /write НОМЕР задача, /send КОД, /cancel КОД. Обычный чат: /chat', 'agent');
   const selected = st.models.find(m => m.id === model && m.cap);
   if (!selected) return say('err', 'Модель недоступна на твоём плане. Выбери другую: /models');
   const attachment = pendingAttachment;
@@ -796,7 +677,7 @@ async function run(text) {
   const previousReply = hist.at(-1);
   const continuation = !attachment && previousReply?.role === 'assistant' && /^(продолж|допиши|continue\b)/i.test(text);
   const userLine = { cls: 'user', text: '❯ ' + text, attachmentName: attachment?.name };
-  LOG.chat.push(userLine);
+  logLines.push(userLine);
   drawLine(userLine);
   const requestHistory = hist;
   requestHistory.push({ role: 'user', content: text, attachmentName: attachment?.name, continuation });
@@ -845,7 +726,7 @@ async function run(text) {
     saveChat();
     sp.remove();
     const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit, fileText };
-    LOG.chat.push(replyLine);
+    logLines.push(replyLine);
     drawLine(replyLine);
     $('#log').scrollTop = 1e9;
     if (res.limit === 'tokens') showLimitWarning('Ответ остановлен на доступном остатке токенов на сегодня. ' + dailyLimitHelp, 'tokens');
@@ -879,7 +760,7 @@ $('#login').onclick = () => auth('login');
 $('#reg').onclick = () => auth('register');
 $('#pw').addEventListener('keydown', e => { if (e.key === 'Enter') auth('login'); });
 $('#attach').onclick = () => {
-  if (!busy && !readingAttachment && view === 'chat') $('#attachment-input').click();
+  if (!busy && !readingAttachment) $('#attachment-input').click();
 };
 $('#remove-attachment').onclick = () => { if (!busy) setAttachment(undefined); };
 $('#attachment-input').onchange = event => {
@@ -891,7 +772,7 @@ $('#in').addEventListener('input', e => showMenu(e.target.value));
 $('#in').addEventListener('keydown', e => {
   if (e.key !== 'Enter') return;
   if (readingAttachment) return;
-  const t = e.target.value.trim() || (pendingAttachment?.type === 'image' && view === 'chat' ? 'Опиши эту картинку.' : '');
+  const t = e.target.value.trim() || (pendingAttachment?.type === 'image' ? 'Опиши эту картинку.' : '');
   e.target.value = '';
   showMenu('');
   if (!t) return;

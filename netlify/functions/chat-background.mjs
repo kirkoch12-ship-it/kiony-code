@@ -125,7 +125,7 @@ async function claimJob(store, key, email) {
 
 export default async (req) => {
   const { jobId, token, model, messages, reasoning, attachment } = await req.json();
-  const email = token ? ((await db().get(`s:${token}`)) || (await db().get(`agent:${token}`))) : null;
+  const email = token ? await db().get(`s:${token}`) : null;
   if (email) await runChat({ jobId, email, model, messages, reasoning, attachment });
 };
 
