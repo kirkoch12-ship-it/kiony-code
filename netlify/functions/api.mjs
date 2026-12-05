@@ -212,7 +212,8 @@ async function me(req) {
   return json(200, {
     email,
     planName: p.name,
-    ownerPanel: ownerPanelEnabled(email),
+    ownerPanel: email === ownerEmail,
+    ownerPanelReady: ownerPanelEnabled(email),
     savedChats: p.savedChats,
     per,
     until,

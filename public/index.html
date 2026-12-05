@@ -22,11 +22,10 @@ button{background:#d8d8d8;color:#111;border:0;border-radius:6px;padding:9px;font
 button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 #aerr{color:#f87171;min-height:20px}
 #aerr[data-success="true"]{color:#88e6ab}
-#otp{position:relative}
-.otp-cells{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;pointer-events:none}
-.otp-cells span{display:grid;place-items:center;height:46px;background:#151515;border:1px solid #414141;border-radius:8px;font-size:20px}
-#otp:focus-within .otp-cells .active{border-color:#d97757;outline:1px solid #d97757}
-#otp-input{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:16px}
+#otp{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
+#otp input{width:100%;min-width:0;height:46px;padding:0;text-align:center;font-size:20px}
+#otp input:focus{border-color:#d97757;outline:1px solid #d97757}
+
 
 #head{margin:12px 12px 0;border:1px solid #3a3a3a;border-radius:10px;padding:12px 14px;display:flex;gap:16px;align-items:center}
 .mascot{flex:0 0 92px;width:92px;padding:0;background:none;color:inherit;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
@@ -151,9 +150,13 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
   <input id="pw" class="f" type="password" placeholder="Пароль" aria-label="Пароль" autocomplete="current-password" hidden>
   <button id="login" hidden>Войти</button>
   <button id="workos-send" hidden>Получить код на почту</button>
-  <div id="otp" hidden>
-    <div class="otp-cells" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
-    <input id="otp-input" type="text" inputmode="numeric" autocomplete="one-time-code" aria-label="Шестизначный код из письма">
+  <div id="otp" role="group" aria-label="Шестизначный код из письма" hidden>
+    <input class="f" type="text" inputmode="numeric" autocomplete="one-time-code" aria-label="Цифра 1 из 6">
+    <input class="f" type="text" inputmode="numeric" autocomplete="off" aria-label="Цифра 2 из 6">
+    <input class="f" type="text" inputmode="numeric" autocomplete="off" aria-label="Цифра 3 из 6">
+    <input class="f" type="text" inputmode="numeric" autocomplete="off" aria-label="Цифра 4 из 6">
+    <input class="f" type="text" inputmode="numeric" autocomplete="off" aria-label="Цифра 5 из 6">
+    <input class="f" type="text" inputmode="numeric" autocomplete="off" aria-label="Цифра 6 из 6">
   </div>
   <button id="workos-verify" hidden>Подтвердить код</button>
   <div id="aerr" role="status"></div>
@@ -613,7 +616,11 @@ function openSettings() {
     box.append(a, b);
     if (st.ownerPanel) {
       const accounts = el('button', 'tbtn', 'Аккаунты и расход за сегодня');
-      accounts.onclick = openOwnerAccounts;
+      accounts.onclick = st.ownerPanelReady ? openOwnerAccounts : () => {
+        modal('Аккаунты и расход за сегодня', panel => {
+          panel.append(el('div', 'row', 'Для доступа добавь секрет OWNER_PANEL_KEY в настройках Production на Vercel.'));
+        });
+      };
       box.append(accounts);
     }
 
@@ -705,19 +712,15 @@ let authConfig;
 let challengeId;
 let pendingEmail;
 let passwordLogin = false;
-const otpInput = $('#otp-input');
-const otpCells = [...document.querySelectorAll('.otp-cells span')];
+const otpCells = [...document.querySelectorAll('#otp input')];
 
 function showAuthStatus(message = '', success = false) {
   $('#aerr').textContent = message;
   $('#aerr').dataset.success = success;
 }
 
-function updateOtp() {
-  for (const [index, cell] of otpCells.entries()) {
-    cell.textContent = otpInput.value[index] || '';
-    cell.classList.toggle('active', index === Math.min(otpInput.selectionStart, 5));
-  }
+function clearOtp() {
+  otpCells.forEach(cell => { cell.value = ''; });
 }
 
 function renderAuth() {
@@ -736,8 +739,7 @@ function renderAuth() {
 
 function resetOtp() {
   challengeId = pendingEmail = undefined;
-  otpInput.value = '';
-  updateOtp();
+  clearOtp();
 }
 
 function chooseAuth(mode) {
@@ -758,7 +760,7 @@ async function submitAuth(method) {
   const password = $('#pw').value;
   const registering = authMode === 'register';
   const verify = method === 'verify';
-  const code = verify ? otpInput.value : undefined;
+  const code = verify ? otpCells.map(cell => cell.value).join('') : undefined;
   if (!$('#em').checkValidity() || !email) return showAuthStatus('Введи действительный адрес почты.');
   if (registering && password.length < 6) return showAuthStatus('Придумай пароль от 6 символов.');
   if (verify && (!challengeId || pendingEmail !== email || code.length !== 6)) return showAuthStatus('Введи шесть цифр из письма.');
@@ -774,11 +776,10 @@ async function submitAuth(method) {
     if (result.verificationRequired) {
       challengeId = result.challengeId || 'legacy';
       pendingEmail = email;
-      otpInput.value = '';
-      updateOtp();
+      clearOtp();
       renderAuth();
       showAuthStatus('Код отправлен. Проверь почту и введи шесть цифр.', true);
-      otpInput.focus();
+      otpCells[0].focus();
     } else {
       token = result.token;
       localStorage.setItem('kc_token', token);
@@ -992,14 +993,37 @@ $('#em').addEventListener('input', () => {
 $('#pw').addEventListener('keydown', event => {
   if (event.key === 'Enter') submitAuth(authMode === 'register' ? 'send' : 'password');
 });
-otpInput.addEventListener('input', () => {
-  const digits = otpInput.value.replace(/[^0-9]/g, '').slice(0, 6);
-  if (digits !== otpInput.value) otpInput.value = digits;
-  updateOtp();
+otpCells.forEach((cell, index) => {
+  cell.addEventListener('focus', () => cell.select());
+  const fill = (value, from = index) => {
+    const digits = value.replace(/[^0-9]/g, '').slice(0, 6);
+    if (!digits) {
+      cell.value = '';
+      return;
+    }
+    const start = digits.length === 6 ? 0 : from;
+    for (const [offset, digit] of [...digits].entries()) {
+      const target = otpCells[start + offset];
+      if (target) target.value = digit;
+    }
+    otpCells[Math.min(start + digits.length, 5)].focus();
+    if (document.activeElement === cell) cell.select();
+  };
+  cell.addEventListener('input', () => fill(cell.value));
+  cell.addEventListener('paste', event => {
+    const value = event.clipboardData?.getData('text');
+    if (!value || !/[0-9]/.test(value)) return;
+    event.preventDefault();
+    fill(value);
+  });
+  cell.addEventListener('keydown', event => {
+    if (event.key === 'Enter') return submitAuth('verify');
+    const previous = event.key === 'ArrowLeft' || event.key === 'Backspace' && !cell.value;
+    if (!previous && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    otpCells[index + (previous ? -1 : 1)]?.focus();
+  });
 });
-otpInput.addEventListener('selectionchange', updateOtp);
-otpInput.addEventListener('click', updateOtp);
-otpInput.addEventListener('keydown', event => { if (event.key === 'Enter') submitAuth('verify'); });
 const mascot = $('.mascot');
 const reduceMascotMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let lastMascotZone;
