@@ -160,17 +160,11 @@ async function auth(req) {
 }
 
 const ownerEmail = 'kirkoch12@gmail.com';
-const ownerPanelEnabled = email => email === ownerEmail && Boolean(process.env.OWNER_PANEL_KEY?.trim());
 
 async function ownerAccounts(req) {
   const email = await userOf(req);
-  if (!ownerPanelEnabled(email)) return json(403, { error: 'Нет доступа' });
-  const { key, offset } = await req.json();
-  const secret = process.env.OWNER_PANEL_KEY.trim();
-  const hash = value => crypto.createHash('sha256').update(value).digest();
-  if (typeof key !== 'string' || key.length > 256 || !crypto.timingSafeEqual(hash(key), hash(secret))) {
-    return json(403, { error: 'Неверный ключ панели' });
-  }
+  if (email !== ownerEmail) return json(403, { error: 'Нет доступа' });
+  const { offset } = await req.json();
   const start = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
   const store = db();
   const { blobs } = await store.list({ prefix: 'u:' });
@@ -213,7 +207,6 @@ async function me(req) {
     email,
     planName: p.name,
     ownerPanel: email === ownerEmail,
-    ownerPanelReady: ownerPanelEnabled(email),
     savedChats: p.savedChats,
     per,
     until,

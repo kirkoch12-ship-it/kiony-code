@@ -563,20 +563,17 @@ function openPlans() {
 
 function openOwnerAccounts() {
   modal('Аккаунты', box => {
-    const key = el('input', 'f');
-    key.type = 'password';
-    key.placeholder = 'Ключ панели';
-    key.setAttribute('aria-label', 'Ключ панели');
-    const load = el('button', 'tbtn', 'Показать аккаунты');
     const result = el('div');
     const more = el('button', 'tbtn', 'Следующая страница');
     more.hidden = true;
-    let next = null;
+    const retry = el('button', 'tbtn', 'Повторить');
+    retry.hidden = true;
 
     async function show(offset) {
-      load.disabled = more.disabled = true;
+      more.hidden = retry.hidden = true;
+      result.textContent = 'Загружаю аккаунты…';
       try {
-        const page = await call('/owner/accounts', { key: key.value, offset });
+        const page = await call('/owner/accounts', { offset });
         result.replaceChildren(el('strong', null, `Аккаунтов: ${page.total}`));
         for (const account of page.accounts) {
           const row = el('div', 'row');
@@ -590,18 +587,16 @@ function openOwnerAccounts() {
           }
           result.append(row);
         }
-        next = page.next;
-        more.hidden = next === null;
+        more.hidden = page.next === null;
+        more.onclick = () => show(page.next);
       } catch (error) {
         result.replaceChildren(el('div', 'msg err', error.message));
-        more.hidden = true;
-      } finally {
-        load.disabled = more.disabled = false;
+        retry.hidden = false;
+        retry.onclick = () => show(offset);
       }
     }
-    load.onclick = () => show(0);
-    more.onclick = () => show(next);
-    box.append(key, load, result, more);
+    box.append(result, more, retry);
+    show(0);
   });
 }
 
@@ -616,11 +611,7 @@ function openSettings() {
     box.append(a, b);
     if (st.ownerPanel) {
       const accounts = el('button', 'tbtn', 'Аккаунты и расход за сегодня');
-      accounts.onclick = st.ownerPanelReady ? openOwnerAccounts : () => {
-        modal('Аккаунты и расход за сегодня', panel => {
-          panel.append(el('div', 'row', 'Для доступа добавь секрет OWNER_PANEL_KEY в настройках Production на Vercel.'));
-        });
-      };
+      accounts.onclick = openOwnerAccounts;
       box.append(accounts);
     }
 
