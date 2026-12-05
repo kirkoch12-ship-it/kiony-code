@@ -196,7 +196,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
   100%{text-shadow:none}
 }
 #inbox .reasoning-burst{
-  position:absolute;inset:0;overflow:hidden;border-radius:inherit;pointer-events:none;
+  position:absolute;inset:0;z-index:1;overflow:hidden;border-radius:inherit;pointer-events:none;
 }
 .reasoning-rays{
   position:absolute;top:0;bottom:0;width:50%;left:50%;
@@ -205,14 +205,26 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
     linear-gradient(90deg,transparent,#e5a933 40%,#fff4c2) 0 50% / 55% 2px no-repeat,
     linear-gradient(90deg,transparent,#d69a25 55%,#ffe285) 0 71% / 38% 1px no-repeat;
   filter:drop-shadow(0 0 4px #ffc953);
-  animation:reasoning-rays-out 760ms cubic-bezier(.18,.65,.24,1) both;
+  animation:reasoning-rays-out 340ms cubic-bezier(.18,.65,.24,1) 3 both;
 }
-.reasoning-rays-left{left:auto;right:50%;scale:-1 1;--ray-direction:-1}
+.reasoning-rays-left{left:auto;right:50%;scale:-1 1}
 @keyframes reasoning-rays-out{
-  0%{transform:translateX(calc(-55% * var(--ray-direction,1)));opacity:0}
+  0%{transform:translateX(0);opacity:0}
   22%{opacity:1}
   70%{opacity:.8}
-  100%{transform:translateX(calc(97% * var(--ray-direction,1)));opacity:0}
+  100%{transform:translateX(100%);opacity:0}
+}
+.reasoning-max-title{
+  position:absolute;inset:0;display:grid;place-items:center;
+  background:radial-gradient(ellipse,#211907 0%,#1b1b1b 75%);
+  color:#ffe49a;font:900 28px/1 monospace;letter-spacing:.18em;
+  text-shadow:0 0 12px #e7aa36;
+  animation:reasoning-max-reveal 700ms ease-out 1020ms both;
+}
+@keyframes reasoning-max-reveal{
+  0%{opacity:0;transform:scale(.85)}
+  18%,68%{opacity:1;transform:scale(1)}
+  100%{opacity:0;transform:scale(1.06)}
 }
 @media(prefers-reduced-motion:reduce){.reasoning-burst{display:none}}
 </style>
@@ -802,8 +814,9 @@ function playReasoningBurst() {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const burst = el('span', 'reasoning-burst');
   burst.setAttribute('aria-hidden', 'true');
-  burst.append(el('span', 'reasoning-rays reasoning-rays-left'), el('span', 'reasoning-rays'));
-  burst.addEventListener('animationend', () => burst.remove(), { once: true });
+  const title = el('span', 'reasoning-max-title', 'MAX');
+  burst.append(el('span', 'reasoning-rays reasoning-rays-left'), el('span', 'reasoning-rays'), title);
+  title.addEventListener('animationend', () => burst.remove(), { once: true });
   inbox.append(burst);
 }
 
