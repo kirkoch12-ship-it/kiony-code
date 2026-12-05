@@ -64,6 +64,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 #attachment-bar{flex-shrink:0;margin:4px 12px 0;padding:4px 8px;border:1px solid #3a3a3a;border-radius:7px;display:flex;align-items:center;gap:8px;font-size:12px}
 #attachment-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #attach,#remove-attachment{color:#bbb;background:transparent;padding:4px 7px;flex:none}
+.reply-code{max-width:100%;overflow:auto;margin:8px 0;padding:10px 12px;border:1px solid #414141;border-radius:8px;background:#141414;color:#e5e5e5;white-space:pre;word-break:normal}
 .reply-download{display:block;max-width:100%;overflow-wrap:anywhere;margin-bottom:6px}
 .model-vision{margin-left:8px;color:#adc9f9;font-size:.85em}
 #inbox .p{color:#d97757}
@@ -195,24 +196,52 @@ const codeExtensions = {
   c: 'c', cpp: 'cpp', csharp: 'cs', php: 'php', ruby: 'rb', toml: 'toml',
 };
 
-function addReplyDownloads(container, message) {
-  const text = message.fileText || message.text;
+function replyCodeBlocks(text, limit) {
   const blocks = Array.from(text.matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n([\s\S]*?)^ {0,3}\1[ \t]*(?=\r?$)/gm));
-  if (message.limit) {
+  if (limit) {
     const last = blocks.at(-1);
     const rest = last ? text.slice(last.index + last[0].length) : text;
     const unfinished = rest.match(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n([\s\S]+)/m);
-    if (unfinished?.[3].trim()) blocks.push(unfinished);
+    if (unfinished?.[3].trim()) {
+      unfinished.index += text.length - rest.length;
+      blocks.push(unfinished);
+    }
   }
+  return blocks;
+}
+
+function renderReplyCode(container, message) {
+  const blocks = replyCodeBlocks(message.text, message.limit);
+  if (!blocks.length) return;
+  container.replaceChildren();
+  let cursor = 0;
+  for (const block of blocks) {
+    container.append(document.createTextNode(message.text.slice(cursor, block.index)));
+    const pre = el('pre', 'reply-code');
+    pre.append(el('code', null, block[3]));
+    container.append(pre);
+    cursor = block.index + block[0].length;
+  }
+  container.append(document.createTextNode(message.text.slice(cursor)));
+}
+
+function addReplyDownloads(container, message) {
+  const text = message.fileText || message.text;
+  const blocks = replyCodeBlocks(text, message.limit);
   if (message.editName && blocks.length !== 1) return;
   let count = 0;
   for (const [, , info, content] of blocks) {
     const [language = '', filename] = info.trim().split(/\s+/);
-    const suggested = filename?.replace(/^filename=/, '') || language;
+    const surroundingText = text.slice(count ? blocks[count - 1].index + blocks[count - 1][0].length : 0, blocks[count].index);
+    const mentioned = Array.from(surroundingText.matchAll(/`([\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,170}\.[a-z\d]{1,16})`/giu)).at(-1)?.[1];
+    const suggested = filename?.replace(/^filename=/, '') || (language.includes('.') ? language : mentioned) || '';
     const explicitName = /^(?!\.{1,2}$)[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,170}\.[a-z\d]{1,16}$/iu.test(suggested) ? suggested : '';
     const extension = Object.hasOwn(codeExtensions, language.toLowerCase()) ? codeExtensions[language.toLowerCase()] : '';
     count++;
-    const name = message.editName || explicitName || (extension === 'html' && count === 1 ? 'index.html' : `code-${count}.${extension || 'txt'}`);
+    const title = extension === 'html' ? content.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] : '';
+    const slug = title?.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 80);
+    const name = message.editName || (explicitName && explicitName.toLowerCase() !== 'index.html' ? explicitName : '')
+      || (slug ? slug + '.html' : explicitName || `code-${count}.${extension || 'txt'}`);
     const downloadName = message.limit ? (name.includes('.') ? name.replace(/\.([^.]+)$/, '.partial.$1') : name + '.partial') : name;
     const button = el('button', 'g reply-download', '↓ ' + downloadName + (message.limit ? ' · неполный файл' : ''));
     button.type = 'button';
@@ -296,6 +325,7 @@ function drawLine(m) {
   }
   if (m.img) d.innerHTML = `<img class="gen" alt="" src="${m.img}">`;
   else if (m.cls === 'bot' && m.text) {
+    renderReplyCode(d, m);
     addReplyDownloads(d, m);
     d.append(copyReplyButton(m.text));
   }
@@ -403,7 +433,8 @@ function renderHead() {
   const separateQuota = separateUsageLine();
   $('#h5').hidden = !separateQuota;
   $('#h5').textContent = separateQuota;
-  $('#stL').textContent = `план ${st.planName} · ${modelName}`;
+  $('#stL').replaceChildren('план ', el('span', 'model-accent tier-' + planTiers[st.planName], st.planName), ' · ',
+    el('span', selected ? 'model-accent tier-' + modelTier(selected) : null, modelName));
 }
 
 function clearChat() {
@@ -430,6 +461,8 @@ function modal(title, build) {
   $('#mask').hidden = false;
 }
 
+const planTiers = { Free: 'free', Starter: 'low', Pro: 'medium', Ultra: 'high' };
+
 function modelTier(m) {
   return m.free ? 'free' : m.outputPrice < 0.2 ? 'low' : m.outputPrice < 1 ? 'medium' : 'high';
 }
@@ -453,10 +486,9 @@ function openModels() {
 
 function openPlans() {
   modal('Тарифы', box => {
-    const tiers = { Free: 'free', Starter: 'low', Pro: 'medium', Ultra: 'high' };
     st.plans.forEach(p => {
       const active = p.name === st.planName;
-      const row = el('div', 'row plan-row tier-' + tiers[p.name]);
+      const row = el('div', 'row plan-row tier-' + planTiers[p.name]);
       const marker = el('span', 'plan-marker', active ? '●' : '');
       marker.setAttribute('aria-hidden', 'true');
       if (active) row.setAttribute('aria-current', 'true');

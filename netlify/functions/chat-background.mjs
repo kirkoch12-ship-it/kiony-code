@@ -161,8 +161,8 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
         + '\n\nЕсли пользователь просит изменить файл, верни его полное обновлённое содержимое одним закрытым блоком кода. Сохрани имя файла. Не заменяй части файла многоточиями или заглушками.';
     }
     if (!attached && !messages.at(-1)?.continuation &&
-        /(?:файл|\bfile\b)/i.test(String(messages.at(-1)?.content ?? ''))) {
-      prepared.at(-1).content += '\nЕсли пользователь просит выдать готовый файл, верни полное содержимое в закрытом блоке кода. После языка укажи имя файла, например html index.html.';
+        /файл|код|сайт|игр[ауые]|хтмл|\b(html|file|code|website|game)\b/i.test(String(messages.at(-1)?.content ?? ''))) {
+      prepared.at(-1).content += '\nЕсли выдаёшь код для целого файла, помести его в закрытый блок кода и укажи после языка имя файла с расширением. Используй имя из запроса или придумай его по названию проекта, например html star-racer.html.';
     }
     // Bytes bound byte-level tokenization. The extra allowance covers chat framing.
     const inputTokens = prepared.reduce((tokens, m) => tokens + Buffer.byteLength(m.content) + 16, 32) + (attached?.type === 'image' ? IMAGE_TOKEN_RESERVE : 0);
