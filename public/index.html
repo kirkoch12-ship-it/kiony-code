@@ -84,6 +84,8 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 }
 #inbox{flex-shrink:0;margin:8px 12px 0;border:1px solid #3a3a3a;border-radius:10px;padding:9px 12px;display:flex;gap:8px;align-items:center}
 #attachment-bar{flex-shrink:0;margin:4px 12px 0;padding:4px 8px;border:1px solid #3a3a3a;border-radius:7px;display:flex;align-items:center;gap:8px;font-size:12px}
+.attachment-photo{display:block;max-width:100%;max-height:240px;border-radius:7px;margin-top:6px}.attachment-photo.draft{width:54px;height:46px;object-fit:cover;margin:0}
+.reply-prose h3{margin:6px 0;font-size:1.15em}.reply-prose code{background:#303030;padding:1px 3px;border-radius:3px}
 #attachment-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #attach,#remove-attachment{color:#bbb;background:transparent;padding:4px 7px;flex:none}
 #attach{display:grid;place-items:center;width:36px;height:34px}
@@ -167,7 +169,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 
 <div id="log" hidden></div>
 <div id="menu" hidden></div>
-<div id="attachment-bar" hidden><span id="attachment-name"></span><button id="remove-attachment" type="button" aria-label="Убрать вложение">×</button></div>
+<div id="attachment-bar" hidden><img id="attachment-preview" class="attachment-photo draft" alt="Фото во вложении" hidden><span id="attachment-name"></span><button id="remove-attachment" type="button" aria-label="Убрать вложение">×</button></div>
 <input id="attachment-input" type="file" hidden>
 <div id="inbox" hidden><button id="attach" type="button" aria-label="Прикрепить файл или изображение"><span class="paperclip" aria-hidden="true"></span></button><span class="p">❯</span><input id="in" autocomplete="off" placeholder="напиши запрос или / для команд"></div>
 <div id="status" hidden><span id="stL"></span><span>/ команды</span></div>
@@ -238,19 +240,38 @@ function replyCodeBlocks(text, limit) {
   return blocks;
 }
 
+function appendReplyProse(container, text) {
+  for (const [i, line] of text.split('\n').entries()) {
+    if (i) container.append(document.createTextNode('\n'));
+    const heading = line.match(/^#{1,6}\s+(.+)/);
+    const target = heading ? el('h3') : el('span');
+    const body = (heading?.[1] || line).replace(/^\s*[-+*]\s+/, '• ');
+    let cursor = 0;
+    for (const match of body.matchAll(/(`|\*\*|__|\*|_|~~)(\S(?:.*?\S)?)\1/g)) {
+      target.append(document.createTextNode(body.slice(cursor, match.index)));
+      const tag = { '`': 'code', '**': 'strong', '__': 'strong', '*': 'em', '_': 'em', '~~': 'del' }[match[1]];
+      target.append(el(tag, null, match[2]));
+      cursor = match.index + match[0].length;
+    }
+    target.append(document.createTextNode(body.slice(cursor)));
+    container.append(target);
+  }
+}
+
 function renderReplyCode(container, message) {
   const blocks = replyCodeBlocks(message.text, message.limit);
-  if (!blocks.length) return;
   container.replaceChildren();
+  const prose = el('span', 'reply-prose');
+  container.append(prose);
   let cursor = 0;
   for (const block of blocks) {
-    container.append(document.createTextNode(message.text.slice(cursor, block.index)));
+    appendReplyProse(prose, message.text.slice(cursor, block.index));
     const pre = el('pre', 'reply-code');
     pre.append(el('code', null, block[3]));
-    container.append(pre);
+    prose.append(pre);
     cursor = block.index + block[0].length;
   }
-  container.append(document.createTextNode(message.text.slice(cursor)));
+  appendReplyProse(prose, message.text.slice(cursor));
 }
 
 function addReplyDownloads(container, message) {
@@ -293,6 +314,10 @@ let readingAttachment = false;
 function setAttachment(attachment) {
   pendingAttachment = attachment;
   $('#attachment-bar').hidden = !attachment;
+  const preview = $('#attachment-preview');
+  preview.hidden = attachment?.type !== 'image';
+  if (preview.hidden) preview.removeAttribute('src');
+  else preview.src = attachment.content;
   $('#attachment-name').textContent = attachment?.name || '';
   $('#in').placeholder = attachment?.type === 'text' ? 'напиши, что сделать с файлом'
     : attachment?.type === 'image' ? 'задай вопрос о картинке'
@@ -313,7 +338,7 @@ async function readAttachment(file) {
         canvas.width = Math.max(1, Math.round(bitmap.width * scale));
         canvas.height = Math.max(1, Math.round(bitmap.height * scale));
         canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-        setAttachment({ type: 'image', name: file.name, content: canvas.toDataURL('image/png') });
+        setAttachment({ type: 'image', name: file.name, content: canvas.toDataURL('image/png'), preview: canvas.toDataURL('image/jpeg', .65) });
       } finally {
         bitmap.close();
       }
@@ -357,7 +382,13 @@ function drawLine(m) {
     addReplyDownloads(d, m);
     d.append(copyReplyButton(m.text));
   }
-  if (m.attachmentName) d.append(el('div', 'model-description', '📎 ' + m.attachmentName));
+  if (/^data:image\/(png|jpeg);base64,/.test(m.attachmentPhoto || '')) {
+    const photo = el('img', 'attachment-photo');
+    photo.src = m.attachmentPhoto;
+    photo.alt = m.attachmentName || 'Прикреплённое фото';
+    d.append(photo);
+  }
+  else if (m.attachmentName) d.append(el('div', 'model-description', '📎 ' + m.attachmentName));
   $('#log').appendChild(d);
 }
 function draw() { $('#log').innerHTML = ''; logLines.forEach(drawLine); $('#log').scrollTop = 1e9; }
@@ -389,7 +420,7 @@ function openChat(x) {
   hist = x.msgs.slice(); curId = x.id;
   logLines = hist.map(h => h.img
     ? { cls: 'bot', img: h.img }
-    : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content, attachmentName: h.attachmentName, editName: h.editName, limit: h.limit, fileText: h.fileText });
+    : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content, attachmentName: h.attachmentName, attachmentPhoto: h.attachmentPhoto, editName: h.editName, limit: h.limit, fileText: h.fileText });
   draw();
   say('hint', `Открыт чат: ${x.title}`);
 }
@@ -709,11 +740,13 @@ async function run(text) {
   }
   const previousReply = hist.at(-1);
   const continuation = !attachment && previousReply?.role === 'assistant' && /^(продолж|допиши|continue\b)/i.test(text);
-  const userLine = { cls: 'user', text: '❯ ' + text, attachmentName: attachment?.name };
+  const attachmentPhoto = attachment?.type === 'image' ? attachment.preview || attachment.content : undefined;
+  if (attachment) setAttachment(undefined);
+  const userLine = { cls: 'user', text: '❯ ' + text, attachmentName: attachment?.name, attachmentPhoto };
   logLines.push(userLine);
   drawLine(userLine);
   const requestHistory = hist;
-  requestHistory.push({ role: 'user', content: text, attachmentName: attachment?.name, continuation });
+  requestHistory.push({ role: 'user', content: text, attachmentName: attachment?.name, attachmentPhoto, continuation });
   const t0 = Date.now();
   const sp = el('div', 'msg think', '✻ Думаю…');
   $('#log').appendChild(sp);
@@ -755,7 +788,6 @@ async function run(text) {
       }
     }
     hist.push({ role: 'assistant', content: res.reply, editName, limit: res.limit, fileText });
-    if (attachment && pendingAttachment === attachment) setAttachment(undefined);
     saveChat();
     sp.remove();
     const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit, fileText };
