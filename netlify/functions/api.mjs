@@ -58,6 +58,7 @@ async function me(req) {
   return json(200, {
     email,
     planName: p.name,
+    savedChats: p.savedChats,
     per,
     until,
     limits: { req: p.req, tok: p.tok, bud: p.bud[per], inTok: p.inTok, maxTok: p.maxTok },
@@ -73,7 +74,7 @@ async function me(req) {
       cap: m.free ? freeLimits.req : m.caps[plan] || 0,
     })),
     plans: PLANS.map((x, i) => ({
-      name: x.name, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m,
+      name: x.name, savedChats: x.savedChats, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m,
       quotas: {
         free: FREE_MODEL_LIMITS[i],
         plus: PLUS_MODEL_LIMITS[i],

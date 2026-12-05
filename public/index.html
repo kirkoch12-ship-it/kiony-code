@@ -352,7 +352,7 @@ function saveChat() {
     list.push({ id: curId, title: first ? first.content.slice(0, 40) : 'Чат', msgs: hist, t: Date.now() });
   }
   list.sort((a, b) => b.t - a.t);
-  try { localStorage.setItem('kc_chats_' + st.email, JSON.stringify(list.slice(0, st.planName === 'Free' ? 3 : 100))); } catch (e) {}
+  try { localStorage.setItem('kc_chats_' + st.email, JSON.stringify(list.slice(0, st.savedChats ?? (st.planName === 'Free' ? 3 : 100)))); } catch (e) {}
 }
 function openChat(x) {
   stopReq = true;
@@ -459,6 +459,9 @@ function openPlans() {
       const title = el('div', 'plan-title');
       title.append(el('strong', null, p.name), el('span', 'plan-price', `$${p.m}/мес · $${p.w}/нед`));
       details.append(title);
+      if (Number.isInteger(p.savedChats)) {
+        details.append(el('div', 'plan-quota', `Сохранённые чаты · до ${p.savedChats} в этом браузере`));
+      }
       for (const [key, label] of [['free', 'Модели Free'], ['plus', 'Модели Plus'], ['other', 'Остальные модели']]) {
         const quota = p.quotas?.[key];
         if (!quota) continue;
@@ -474,6 +477,7 @@ function openPlans() {
       row.append(marker, details);
       box.append(row);
     });
+    box.append(el('div', 'row', 'На всех тарифах доступны история чатов, загрузка текстовых файлов, скачивание кода из ответов и анализ картинок в моделях с меткой «Картинки». Уровень рассуждений можно менять у поддерживаемых моделей.'));
     box.append(el('div', 'hintp', 'Купить подписку: напиши @kionylixe в Telegram. После оплаты введи полученный код командой /code КОД.'));
   });
 }
