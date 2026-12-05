@@ -21,6 +21,13 @@ body{background:#1b1b1b;color:#d8d8d8;font:14px/1.55 ui-monospace,Menlo,Consolas
 button{background:#d8d8d8;color:#111;border:0;border-radius:6px;padding:9px;font:600 14px ui-monospace,monospace;cursor:pointer}
 button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 #aerr{color:#f87171;min-height:20px}
+#aerr[data-success="true"]{color:#88e6ab}
+#otp{position:relative}
+.otp-cells{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;pointer-events:none}
+.otp-cells span{display:grid;place-items:center;height:46px;background:#151515;border:1px solid #414141;border-radius:8px;font-size:20px}
+#otp:focus-within .otp-cells .active{border-color:#d97757;outline:1px solid #d97757}
+#otp-input{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:16px}
+
 #head{margin:12px 12px 0;border:1px solid #3a3a3a;border-radius:10px;padding:12px 14px;display:flex;gap:16px;align-items:center}
 .mascot{flex:0 0 92px;width:92px;padding:0;background:none;color:inherit;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .mascot:focus-visible,#attach:focus-visible{outline:2px solid #d97757;outline-offset:3px}
@@ -136,15 +143,19 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 
 <div id="auth">
   <div class="t">Kiony Code</div>
-  <input id="em" class="f" type="email" placeholder="почта" autocomplete="email">
-  <input id="pw" class="f" type="password" placeholder="пароль (от 6 символов)" autocomplete="current-password">
-  <input id="email-code" class="f" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="код из письма" aria-label="Код из письма" hidden>
-  <button id="login">Войти</button>
-  <button id="reg" class="g">Регистрация</button>
-  <button id="google-login" class="g" hidden>Войти через Google</button>
-  <input id="workos-code" class="f" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="код из письма" aria-label="Код для входа" hidden>
-  <button id="workos-verify" class="g" hidden>Войти по коду</button>
-  <button id="workos-send" class="g" hidden>Получить код на почту</button>
+  <button id="choose-register">Зарегистрироваться</button>
+  <button id="choose-login" class="g">Войти</button>
+  <button id="auth-back" class="g" hidden>‹ Назад</button>
+  <input id="em" class="f" type="email" placeholder="Почта" aria-label="Почта" autocomplete="email" hidden>
+  <button id="choose-password" class="g" hidden>Войти с паролем</button>
+  <input id="pw" class="f" type="password" placeholder="Пароль" aria-label="Пароль" autocomplete="current-password" hidden>
+  <button id="login" hidden>Войти</button>
+  <button id="workos-send" hidden>Получить код на почту</button>
+  <div id="otp" hidden>
+    <div class="otp-cells" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+    <input id="otp-input" type="text" inputmode="numeric" autocomplete="one-time-code" aria-label="Шестизначный код из письма">
+  </div>
+  <button id="workos-verify" hidden>Подтвердить код</button>
   <div id="aerr" role="status"></div>
 </div>
 
@@ -688,109 +699,97 @@ async function enter() {
   $('#in').focus();
 }
 
-let verificationEmail;
+let authMode = '';
 let authPending = false;
+let authConfig;
+let challengeId;
+let pendingEmail;
+let passwordLogin = false;
+const otpInput = $('#otp-input');
+const otpCells = [...document.querySelectorAll('.otp-cells span')];
 
-async function completeSignIn(sessionToken) {
-  token = sessionToken;
-  localStorage.setItem('kc_token', token);
-  await enter();
+function showAuthStatus(message = '', success = false) {
+  $('#aerr').textContent = message;
+  $('#aerr').dataset.success = success;
 }
 
-async function setupGoogleSignIn() {
-  const config = await call('/auth/config');
-  if (config.workos) {
-    $('#workos-send').hidden = false;
-    if (!config.emailRegistration) $('#reg').hidden = true;
+function updateOtp() {
+  for (const [index, cell] of otpCells.entries()) {
+    cell.textContent = otpInput.value[index] || '';
+    cell.classList.toggle('active', index === Math.min(otpInput.selectionStart, 5));
   }
-  if (!config.google) return;
-  const [app, firebaseAuth] = await Promise.all([
-    import('https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js'),
-    import('https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js'),
-  ]);
-  const googleAuth = firebaseAuth.initializeAuth(app.initializeApp(config.google), {
-    persistence: firebaseAuth.inMemoryPersistence,
-    popupRedirectResolver: firebaseAuth.browserPopupRedirectResolver,
-  });
-  const button = $('#google-login');
-  if (!config.emailRegistration) $('#reg').hidden = true;
-  button.hidden = false;
-  button.onclick = async () => {
-    if (authPending) return;
-    authPending = true;
-    button.disabled = true;
-    $('#aerr').textContent = '';
-    try {
-      const credential = await firebaseAuth.signInWithPopup(googleAuth, new firebaseAuth.GoogleAuthProvider());
-      const idToken = await credential.user.getIdToken();
-      const session = await call('/auth/google', { idToken });
-      await completeSignIn(session.token);
-    } catch (error) {
-      if (error.code === 'auth/popup-blocked') {
-        $('#aerr').textContent = 'Разреши всплывающие окна и попробуй ещё раз.';
-      } else if (error.code !== 'auth/popup-closed-by-user') {
-        $('#aerr').textContent = error.code ? 'Не удалось войти через Google. Попробуй ещё раз.' : error.message;
-      }
-    } finally {
-      button.disabled = false;
-      authPending = false;
-    }
-  };
 }
 
-let workosEmail;
+function renderAuth() {
+  const registering = authMode === 'register';
+  const passwordStep = registering || passwordLogin;
+  $('#choose-register').hidden = $('#choose-login').hidden = Boolean(authMode);
+  $('#auth-back').hidden = $('#em').hidden = !authMode;
+  $('#choose-password').hidden = authMode !== 'login' || passwordLogin;
+  $('#pw').hidden = !passwordStep;
+  $('#pw').readOnly = registering && Boolean(challengeId);
+  $('#login').hidden = !passwordLogin;
+  $('#workos-send').hidden = !authMode || !(authConfig?.workos || registering && authConfig?.emailRegistration);
+  $('#workos-send').textContent = challengeId ? 'Отправить код ещё раз' : 'Получить код на почту';
+  $('#otp').hidden = $('#workos-verify').hidden = !challengeId;
+}
 
-async function signInWithEmailCode(verify) {
+function resetOtp() {
+  challengeId = pendingEmail = undefined;
+  otpInput.value = '';
+  updateOtp();
+}
+
+function chooseAuth(mode) {
   if (authPending) return;
-  authPending = true;
+  authMode = mode;
+  passwordLogin = false;
+  $('#pw').value = '';
+  $('#pw').autocomplete = mode === 'register' ? 'new-password' : 'current-password';
+  resetOtp();
+  showAuthStatus();
+  renderAuth();
+  if (mode) $('#em').focus();
+}
+
+async function submitAuth(method) {
+  if (authPending) return;
   const email = $('#em').value.trim().toLowerCase();
-  const field = $('#workos-code');
-  $('#aerr').textContent = '';
+  const password = $('#pw').value;
+  const registering = authMode === 'register';
+  const verify = method === 'verify';
+  const code = verify ? otpInput.value : undefined;
+  if (!$('#em').checkValidity() || !email) return showAuthStatus('Введи действительный адрес почты.');
+  if (registering && password.length < 6) return showAuthStatus('Придумай пароль от 6 символов.');
+  if (verify && (!challengeId || pendingEmail !== email || code.length !== 6)) return showAuthStatus('Введи шесть цифр из письма.');
+  authPending = true;
+  showAuthStatus();
+  $('#em').readOnly = true;
+  $('#pw').readOnly = true;
   try {
-    const result = await call('/auth/workos', { email, code: verify ? field.value.trim() : undefined });
+    const legacy = method === 'password' || registering && !authConfig?.workos;
+    const result = legacy
+      ? await call('/auth', { action: registering ? 'register' : 'login', email, password, verificationCode: code })
+      : await call('/auth/workos', { mode: authMode, email, password: registering && !verify ? password : undefined, code, challengeId });
     if (result.verificationRequired) {
-      workosEmail = email;
-      field.value = '';
-      field.hidden = false;
-      $('#workos-verify').hidden = false;
-      $('#aerr').textContent = 'Код отправлен. Проверь почту и введи шесть цифр из письма.';
-      field.focus();
+      challengeId = result.challengeId || 'legacy';
+      pendingEmail = email;
+      otpInput.value = '';
+      updateOtp();
+      renderAuth();
+      showAuthStatus('Код отправлен. Проверь почту и введи шесть цифр.', true);
+      otpInput.focus();
     } else {
-      field.value = '';
-      await completeSignIn(result.token);
+      token = result.token;
+      localStorage.setItem('kc_token', token);
+      await enter();
     }
   } catch (error) {
-    $('#aerr').textContent = error.message;
+    showAuthStatus(error.message);
   } finally {
     authPending = false;
-  }
-}
-
-async function auth(action) {
-  if (authPending) return;
-  authPending = true;
-  $('#aerr').textContent = '';
-  const codeField = $('#email-code');
-  const email = $('#em').value.trim().toLowerCase();
-  try {
-    const verificationCode = action === 'register' && verificationEmail === email
-      ? codeField.value.trim() || undefined : undefined;
-    const j = await call('/auth', { action, email, password: $('#pw').value, verificationCode });
-    if (j.verificationRequired) {
-      verificationEmail = email;
-      codeField.hidden = false;
-      codeField.value = '';
-      $('#reg').textContent = 'Подтвердить почту';
-      $('#aerr').textContent = 'Код отправлен. Проверь почту. Чтобы отправить его заново, оставь поле пустым.';
-      codeField.focus();
-      return;
-    }
-    codeField.value = '';
-    await completeSignIn(j.token);
-  } catch (e) {
-    $('#aerr').textContent = e.message;
-  } finally {
-    authPending = false;
+    $('#em').readOnly = false;
+    renderAuth();
   }
 }
 
@@ -972,24 +971,35 @@ async function run(text) {
 
 $('#mask').onclick = e => { if (e.target.id === 'mask') closeM(); };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && busy) stopReq = true; });
-$('#login').onclick = () => auth('login');
-$('#reg').onclick = () => auth('register');
-$('#email-code').addEventListener('keydown', event => { if (event.key === 'Enter') auth('register'); });
-$('#workos-send').onclick = () => signInWithEmailCode(false);
-$('#workos-verify').onclick = () => signInWithEmailCode(true);
-$('#workos-code').addEventListener('keydown', event => { if (event.key === 'Enter') signInWithEmailCode(true); });
+$('#choose-register').onclick = () => chooseAuth('register');
+$('#choose-login').onclick = () => chooseAuth('login');
+$('#auth-back').onclick = () => chooseAuth('');
+$('#choose-password').onclick = () => {
+  if (authPending) return;
+  passwordLogin = true;
+  renderAuth();
+  $('#pw').focus();
+};
+$('#login').onclick = () => submitAuth('password');
+$('#workos-send').onclick = () => submitAuth('send');
+$('#workos-verify').onclick = () => submitAuth('verify');
 $('#em').addEventListener('input', () => {
-  if ($('#em').value.trim().toLowerCase() !== workosEmail) {
-    $('#workos-code').hidden = true;
-    $('#workos-code').value = '';
-    $('#workos-verify').hidden = true;
-  }
-  if ($('#em').value.trim().toLowerCase() === verificationEmail) return;
-  $('#email-code').hidden = true;
-  $('#email-code').value = '';
-  $('#reg').textContent = 'Регистрация';
+  if ($('#em').value.trim().toLowerCase() === pendingEmail) return;
+  resetOtp();
+  showAuthStatus();
+  renderAuth();
 });
-$('#pw').addEventListener('keydown', e => { if (e.key === 'Enter') auth('login'); });
+$('#pw').addEventListener('keydown', event => {
+  if (event.key === 'Enter') submitAuth(authMode === 'register' ? 'send' : 'password');
+});
+otpInput.addEventListener('input', () => {
+  const digits = otpInput.value.replace(/[^0-9]/g, '').slice(0, 6);
+  if (digits !== otpInput.value) otpInput.value = digits;
+  updateOtp();
+});
+otpInput.addEventListener('selectionchange', updateOtp);
+otpInput.addEventListener('click', updateOtp);
+otpInput.addEventListener('keydown', event => { if (event.key === 'Enter') submitAuth('verify'); });
 const mascot = $('.mascot');
 const reduceMascotMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let lastMascotZone;
@@ -1052,7 +1062,7 @@ $('#in').addEventListener('keydown', e => {
   run(t).catch(err => say('err', 'Ошибка: ' + err.message)).finally(() => { busy = false; });
 });
 
-setupGoogleSignIn().catch(() => {});
+call('/auth/config').then(config => { authConfig = config; renderAuth(); }).catch(() => {});
 if (token) enter().catch(() => { token = ''; localStorage.removeItem('kc_token'); });
 </script>
 </body>

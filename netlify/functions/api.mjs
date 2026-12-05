@@ -61,12 +61,21 @@ const workosEnabled = () => Boolean(process.env.WORKOS_API_KEY?.trim() && proces
 
 async function workosAuth(req) {
   if (!workosEnabled()) return json(503, { error: 'Вход по коду пока недоступен' });
-  const { email: raw, code } = await req.json();
+  const { email: raw, code, mode, password, challengeId } = await req.json();
   const email = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(400, { error: 'Неверная почта' });
   if (code !== undefined && (typeof code !== 'string' || !/^\d{6}$/.test(code))) {
     return json(400, { error: 'Введи шесть цифр из письма' });
   }
+
+  if (mode !== 'register' && mode !== 'login') return json(400, { error: 'Выбери регистрацию или вход' });
+  const registering = mode === 'register';
+  if (registering && code === undefined && (typeof password !== 'string' || password.length < 6 || password.length > 256)) {
+    return json(400, { error: 'Пароль должен содержать от 6 до 256 символов' });
+  }
+  const user = await loadUser(email);
+  if (registering && user) return json(409, { error: 'Аккаунт уже есть. Выбери «Войти».' });
+  if (!registering && !user) return json(404, { error: 'Аккаунт не найден. Выбери «Зарегистрироваться».' });
 
   const store = db();
   const id = 'workos-challenge:' + email;
@@ -85,15 +94,18 @@ async function workosAuth(req) {
     if (challenge && now - challenge.data.sentAt < 60000) {
       return json(429, { error: 'Подожди минуту перед повторной отправкой' });
     }
-    if (!(await store.setJSON(id, { sentAt: now, attempts: 0 }, match)).modified || !await reserveEmail(store, now)) {
+    const challengeId = crypto.randomBytes(24).toString('hex');
+    const salt = registering ? crypto.randomBytes(16).toString('hex') : null;
+    const credentials = registering ? { salt, hash: hashPw(password, salt) } : null;
+    if (!(await store.setJSON(id, { sentAt: now, attempts: 0, mode, challengeId, credentials }, match)).modified || !await reserveEmail(store, now)) {
       return json(429, { error: 'Лимит отправки кодов исчерпан. Попробуй позже.' });
     }
     const response = await callWorkos('magic_auth', { email });
     if (!response?.ok) return json(503, { error: 'Не удалось отправить код. Попробуй чуть позже.' });
-    return json(200, { verificationRequired: true });
+    return json(200, { verificationRequired: true, challengeId });
   }
 
-  if (!challenge || now - challenge.data.sentAt >= 600000 || challenge.data.attempts >= 5) {
+  if (!challenge || typeof challengeId !== 'string' || challenge.data.challengeId !== challengeId || challenge.data.mode !== mode || now - challenge.data.sentAt >= 600000 || challenge.data.attempts >= 5) {
     return json(400, { error: 'Код просрочен или исчерпаны попытки. Запроси новый код.' });
   }
   if (!(await store.setJSON(id, { ...challenge.data, attempts: challenge.data.attempts + 1 }, match)).modified) {
@@ -110,16 +122,13 @@ async function workosAuth(req) {
     return json(401, { error: 'Не удалось подтвердить почту' });
   }
 
-  let user = await loadUser(email);
-  if (!user) {
+  if (registering) {
     const created = await store.setJSON(`u:${email}`, {
-      workosId: verified.id, emailVerified: true, plan: 0, per: 'm', until: 0,
+      ...challenge.data.credentials, workosId: verified.id, emailVerified: true, plan: 0, per: 'm', until: 0,
     }, { onlyIfNew: true });
-    if (created.modified) return startSession(email);
-    user = await loadUser(email);
-  }
-  if (user?.workosId !== verified.id) {
-    return json(409, { error: 'Аккаунт с этой почтой уже есть. Войди прежним способом.' });
+    if (!created.modified) return json(409, { error: 'Аккаунт уже есть. Выбери «Войти».' });
+  } else if (user.workosId && user.workosId !== verified.id) {
+    return json(409, { error: 'Не удалось подтвердить аккаунт. Войди с паролем.' });
   }
   return startSession(email);
 }
