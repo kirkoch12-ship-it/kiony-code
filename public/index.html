@@ -30,11 +30,15 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 #head{margin:12px 12px 0;border:1px solid #3a3a3a;border-radius:10px;padding:12px 14px;display:flex;gap:16px;align-items:center}
 .mascot{flex:0 0 92px;width:92px;padding:0;background:none;color:inherit;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 .mascot:focus-visible,#attach:focus-visible{outline:2px solid #d97757;outline-offset:3px}
-.crab{width:100%;height:auto;display:block;overflow:visible}
-.crab .crab-eye,.crab .crab-leg{transform-box:fill-box}
-.crab .crab-eye{transform-origin:center}
-.crab .crab-leg{transform-origin:top center}
-.mascot.is-moving .crab{animation:mascot-bounce 1250ms ease-in-out}
+.pet-art{width:100%;height:auto;display:block;overflow:visible}
+.pet-art .crab-eye,.pet-art .crab-leg{transform-box:fill-box}
+.pet-art .crab-eye{transform-origin:center}
+.pet-art .crab-leg{transform-origin:top center}
+.mascot{height:92px}
+.mascot svg{margin:auto}
+.pet-setting{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.pet-setting select{min-width:0;width:auto;max-width:100%;margin:0}
+.mascot.is-moving .pet-art{animation:mascot-bounce 1250ms ease-in-out}
 .mascot.is-moving .crab-eye{animation:mascot-blink 1250ms ease-in-out}
 .mascot.is-moving .crab-leg{animation:mascot-step 410ms ease-in-out 3}
 .mascot.is-moving .crab-leg:nth-of-type(even){animation-direction:reverse}
@@ -48,7 +52,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 @keyframes mascot-blink{0%,34%,57%,100%{transform:scaleY(1)}45%{transform:scaleY(.08)}}
 @keyframes mascot-step{0%,100%{transform:none}35%{transform:rotate(17deg)}70%{transform:rotate(-17deg)}}
 @media (prefers-reduced-motion:reduce){
-  .mascot.is-moving .crab,.mascot.is-moving .crab-eye,.mascot.is-moving .crab-leg{animation:none}
+  .mascot.is-moving .pet-art,.mascot.is-moving .crab-eye,.mascot.is-moving .crab-leg{animation:none}
 }
 .info{min-width:0;flex:1}
 .info div{white-space:normal;word-break:break-word}
@@ -164,7 +168,20 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 
 <div id="head" hidden>
   <button class="mascot" type="button" aria-label="Оживить маскота Kiony Code">
-  <svg class="crab" viewBox="0 0 352 220" aria-hidden="true">
+  <svg id="pet-kiony" class="pet-art" viewBox="0 0 100 100" aria-hidden="true">
+    <g fill="#d97757">
+      <path d="M40 21Q50 11 60 21L85 46Q95 56 85 66L60 91Q50 101 40 91L15 66Q5 56 15 46Z" transform="translate(0 -6)"/>
+      <path d="m22 15 17 17-7 7-17-17zm56 0 7 7-17 17-7-7z"/>
+      <circle cx="19" cy="15" r="7"/>
+      <circle cx="81" cy="15" r="7"/>
+      <rect class="crab-leg" x="26" y="84" width="15" height="8" rx="4"/>
+      <rect class="crab-leg" x="59" y="84" width="15" height="8" rx="4"/>
+    </g>
+    <g class="crab-eye" fill="none" stroke="#1b1b1b" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m32 40 12 10-12 10m25 0h14"/>
+    </g>
+  </svg>
+  <svg id="pet-claude" class="pet-art" viewBox="0 0 352 220" aria-hidden="true" hidden>
     <rect x="44" y="0" width="264" height="176" fill="#d97757"/>
     <rect x="0" y="88" width="44" height="44" fill="#d97757"/>
     <rect x="308" y="88" width="44" height="44" fill="#d97757"/>
@@ -604,6 +621,20 @@ function openSettings() {
   modal('Настройки', box => {
     box.append(el('div', 'row', `Аккаунт: ${st.email}`));
     box.append(el('div', 'row', `План: ${st.planName}${st.until ? ' до ' + new Date(st.until).toLocaleDateString('ru') : ''}`));
+    const petRow = el('label', 'row pet-setting', 'Питомец');
+    const pets = el('select', 'f');
+    for (const [id, name] of [['kiony', 'Kiony Code'], ['claude', 'Claude Code']]) {
+      const option = el('option', null, name);
+      option.value = id;
+      pets.append(option);
+    }
+    pets.value = $('#pet-claude').hasAttribute('hidden') ? 'kiony' : 'claude';
+    pets.onchange = () => {
+      selectPet(pets.value);
+      try { localStorage.setItem('kc_pet_' + st.email, pets.value); } catch {}
+    };
+    petRow.append(pets);
+    box.append(petRow);
     const a = el('button', 'tbtn', 'Очистить чат');
     a.onclick = () => { closeM(); clearChat(); };
     const b = el('button', 'tbtn', 'Выйти из аккаунта');
@@ -686,6 +717,9 @@ async function enter() {
   st = await call('/me');
   $('#auth').hidden = true; $('#head').hidden = false; $('#log').hidden = false;
   $('#inbox').hidden = false; $('#status').hidden = false;
+  let savedPet;
+  try { savedPet = localStorage.getItem('kc_pet_' + st.email); } catch {}
+  selectPet(savedPet);
   let savedModel;
   try { savedModel = localStorage.getItem('kc_model_' + st.email); } catch {}
   model = st.models.find(m => m.id === savedModel && m.cap)?.id
@@ -1018,6 +1052,15 @@ otpCells.forEach((cell, index) => {
 const mascot = $('.mascot');
 const reduceMascotMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let lastMascotZone;
+
+function selectPet(id) {
+  const classic = id === 'claude';
+  mascot.classList.remove('is-moving');
+  lastMascotZone = undefined;
+  $('#pet-kiony').toggleAttribute('hidden', classic);
+  $('#pet-claude').toggleAttribute('hidden', !classic);
+  mascot.setAttribute('aria-label', 'Оживить питомца ' + (classic ? 'Claude Code' : 'Kiony Code'));
+}
 
 function animateMascot(event, hover = false) {
   if (reduceMascotMotion.matches || mascot.classList.contains('is-moving')) return;
