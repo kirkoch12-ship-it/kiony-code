@@ -14,6 +14,11 @@ async function checkFreePricing(base, modelId) {
   const response = await fetch(base + '/models', { cache: 'no-store', signal: AbortSignal.timeout(5000) }).catch(() => null);
   const catalog = response?.ok ? await response.json().catch(() => null) : null;
   const pricing = Array.isArray(catalog?.data) && catalog.data.find(model => model.id === modelId)?.pricing;
+  const isPaid = rate => (typeof rate === 'string' || typeof rate === 'number') && Number.isFinite(Number(rate)) && Number(rate) > 0;
+  if ([pricing?.input, pricing?.output, ...(pricing?.input_tiers || []).map(tier => tier.cost),
+    ...(pricing?.output_tiers || []).map(tier => tier.cost)].some(isPaid)) {
+    throw new Error('Модель стала платной и больше недоступна в Kiony Code. Выбери другую через /models.');
+  }
   const isZero = rate => /^0(?:\.0+)?$/.test(String(rate));
   if (!isZero(pricing?.input) || !isZero(pricing?.output) || pricing.input_tiers || pricing.output_tiers || pricing.varies_by_provider) {
     throw new Error('Модель недоступна: не удалось подтвердить нулевую цену');
