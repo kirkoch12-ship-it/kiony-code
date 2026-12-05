@@ -498,21 +498,25 @@ const say = (cls, text, offer, selectedModel) => {
   drawLine(line); $('#log').scrollTop = 1e9;
 };
 
-// Сохранённые чаты (в браузере, отдельно для каждого аккаунта). Free — 3 последних, платные — до 100.
+// Сохранённые чаты в браузере, отдельно для каждого аккаунта.
 function loadChats() {
   if (!st) return [];
   try { return JSON.parse(localStorage.getItem('kc_chats_' + st.email) || '[]'); } catch (e) { return []; }
 }
 function saveChat() {
   if (!st) return;
-  let list = loadChats().filter(c => c.id !== curId);
+  const saved = loadChats();
+  const limit = st.savedChats ?? (st.planName === 'Free' ? 3 : 100);
+  // Keep older chats when a plan's limit drops.
+  if (saved.length > limit && !saved.some(c => c.id === curId)) return;
+  const list = saved.filter(c => c.id !== curId);
   if (hist.length) {
     if (!curId) curId = Date.now();
     const first = hist.find(h => h.role === 'user');
     list.push({ id: curId, title: first ? first.content.slice(0, 40) : 'Чат', msgs: hist, t: Date.now() });
   }
   list.sort((a, b) => b.t - a.t);
-  try { localStorage.setItem('kc_chats_' + st.email, JSON.stringify(list.slice(0, st.savedChats ?? (st.planName === 'Free' ? 3 : 100)))); } catch (e) {}
+  try { localStorage.setItem('kc_chats_' + st.email, JSON.stringify(list.slice(0, Math.max(limit, saved.length)))); } catch (e) {}
 }
 function openChat(x) {
   stopReq = true;
