@@ -216,11 +216,11 @@ async function me(req) {
     freeUsage: { r: freeUsage.r, t: freeUsage.t },
     plusLimits: { req: plus.req, tok: plus.tok, bud: plus.bud[per], inTok: plus.inTok, maxTok: plus.maxTok },
     plusUsage: { r: plusUsage.r, t: plusUsage.t, c: plusUsage.c },
-    models: orderedModels.map(([id, m]) => ({
+    models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => ({
       id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus),
       outputPrice: m.output / 1000,
       reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, vision: Boolean(m.vision),
-      cap: m.free ? freeLimits.req : m.caps[plan] || 0,
+      cap: m.caps?.[plan] ?? (m.free ? freeLimits.req : 0),
     })),
     plans: PLANS.map((x, i) => ({
       name: x.name, savedChats: x.savedChats, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m,

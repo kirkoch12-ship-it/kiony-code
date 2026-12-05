@@ -4,6 +4,7 @@ import { dailyUsageKeys, reserveQuota, settleQuota } from '../../lib/quota.mjs';
 import { db } from '../../lib/store.mjs';
 
 const PROVIDERS = {
+  modelscope: { base: () => 'https://api-inference.modelscope.ai/v1', key: () => process.env.MODELSCOPE_API_KEY?.trim() },
   comet:   { base: () => 'https://api.cometapi.com/v1', key: () => process.env.COMETAPI_KEY },
   coarena: { base: () => process.env.COARENA_URL,       key: () => process.env.COARENA_KEY },
   gateway: { base: () => 'https://ai-gateway.vercel.sh/v1', key: () => process.env.AI_GATEWAY_API_KEY },
@@ -150,7 +151,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       : selected.provider === 'coarena'
         ? { ...PLUS_MODEL_LIMITS[tier], name: PLANS[tier].name }
         : PLANS[tier];
-    const cap = selected.free ? plan.req : selected.caps[tier];
+    const cap = selected.caps?.[tier] ?? (selected.free ? plan.req : 0);
     if (!cap) throw new Error(`${selected.name} недоступна на плане ${plan.name}`);
 
     const attached = prepareAttachment(attachment, selected);
@@ -172,7 +173,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     // Bytes bound byte-level tokenization. The extra allowance covers chat framing.
     const inputTokens = prepared.reduce((tokens, m) => tokens + Buffer.byteLength(m.content) + 16, 32) + (attached?.type === 'image' ? IMAGE_TOKEN_RESERVE : 0);
     const requestedModel = selected.upstream || model;
-    if (selected.free) await checkFreePricing(base, requestedModel);
+    if (selected.free && selected.provider === 'gateway') await checkFreePricing(base, requestedModel);
     const rates = ratesFor(selected, inputTokens);
     const reservation = await reserveQuota(store, keys, {
       jobId, modelId: model, model: { name: selected.name, input: rates.input, output: rates.output },
