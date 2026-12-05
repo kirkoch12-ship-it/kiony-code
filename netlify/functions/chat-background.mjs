@@ -144,11 +144,11 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const selected = typeof model === 'string' && Object.hasOwn(MODELS, model) ? MODELS[model] : undefined;
     if (!selected) throw new Error('Такой модели нет');
     const { plan: tier, per: period } = effective(await store.get(`u:${email}`, { type: 'json' }));
-    const pool = selected.free ? 'free' : selected.provider === 'coarena' ? 'plus' : false;
+    const pool = selected.free ? 'free' : selected.plus ? 'plus' : false;
     const keys = dailyUsageKeys(email, pool);
     const plan = selected.free
       ? { ...FREE_MODEL_LIMITS[tier], bud: { m: 0, w: 0 }, name: PLANS[tier].name }
-      : selected.provider === 'coarena'
+      : selected.plus
         ? { ...PLUS_MODEL_LIMITS[tier], name: PLANS[tier].name }
         : PLANS[tier];
     const cap = selected.caps?.[tier] ?? (selected.free ? plan.req : 0);
