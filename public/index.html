@@ -85,10 +85,12 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .model-option + .model-option{margin-top:5px}
 .model-option:hover{border-left-color:var(--tier-accent)}
 .row.plan-row{color:var(--tier-accent);display:flex;gap:8px}
+.plan-details{min-width:0}
+.plan-quota{margin-top:7px;font-size:12px;overflow-wrap:anywhere}
 .plan-marker{color:#fff;flex:0 0 1em}
-#h4,.msg.quota-free{color:#8ce4aa}
-#h5,.msg.quota-plus{color:#ddc7ff}
-#h3,.msg.quota-other{color:#adc9f9}
+#h4,.msg.quota-free,.plan-quota.quota-free{color:#8ce4aa}
+#h5,.msg.quota-plus,.plan-quota.quota-plus{color:#ddc7ff}
+#h3,.msg.quota-other,.plan-quota.quota-other{color:#adc9f9}
 .hintp{color:#8a8a8a;font-size:13px;margin-top:10px}
 </style>
 </head>
@@ -437,8 +439,21 @@ function openPlans() {
       const marker = el('span', 'plan-marker', active ? '●' : '');
       marker.setAttribute('aria-hidden', 'true');
       if (active) row.setAttribute('aria-current', 'true');
-      row.append(marker, el('span', null,
-        `${p.name}   $${p.m}/мес · $${p.w}/нед   запросов ${p.req}, токенов ${p.tok}, расход $${p.bud}/день`));
+      const details = el('div', 'plan-details');
+      details.append(el('strong', null, `${p.name} · $${p.m}/мес · $${p.w}/нед`));
+      for (const [key, label] of [['free', 'Модели Free'], ['plus', 'Модели Plus'], ['other', 'Остальные модели']]) {
+        const quota = p.quotas?.[key];
+        if (!quota) continue;
+        let text = `${quota.req} запросов · ${quota.tok} токенов в день`;
+        if (quota.bud) {
+          text += quota.bud.m === quota.bud.w
+            ? ` · бюджет $${quota.bud.m}/день`
+            : ` · бюджет в день $${quota.bud.m} (месячный план) / $${quota.bud.w} (недельный план)`;
+        }
+        details.append(el('div', 'plan-quota quota-' + key,
+          `${label} · ${text}. Ввод до ${quota.inTok}, ответ до ${quota.maxTok} токенов.`));
+      }
+      row.append(marker, details);
       box.append(row);
     });
     box.append(el('div', 'hintp', 'Купить подписку: напиши @kionylixe в Telegram. После оплаты введи полученный код командой /code КОД.'));

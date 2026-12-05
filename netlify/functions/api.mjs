@@ -72,7 +72,14 @@ async function me(req) {
       reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, vision: Boolean(m.vision),
       cap: m.free ? freeLimits.req : m.caps[plan] || 0,
     })),
-    plans: PLANS.map(x => ({ name: x.name, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m })),
+    plans: PLANS.map((x, i) => ({
+      name: x.name, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m,
+      quotas: {
+        free: FREE_MODEL_LIMITS[i],
+        plus: PLUS_MODEL_LIMITS[i],
+        other: { req: x.req, tok: x.tok, inTok: x.inTok, maxTok: x.maxTok, bud: x.bud },
+      },
+    })),
   });
 }
 
