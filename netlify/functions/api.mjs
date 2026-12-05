@@ -104,7 +104,7 @@ async function chatStart(req, startChat) {
 // Проверка готовности ответа
 async function job(req) {
   const email = await userOf(req);
-  if (!email) return json(404, { error: 'Нет такого ответа' });
+  if (!email) return json(401, { error: 'Нужен вход' });
   const id = new URL(req.url).searchParams.get('id') || '';
   const j = await db().get(`job:${id}`, { type: 'json' });
   if (!j || j.email !== email) return json(404, { error: 'Нет такого ответа' });
