@@ -801,7 +801,7 @@ function animateMascot(event, hover = false) {
   const bounds = mascot.getBoundingClientRect();
   const x = hover || event.detail ? (event.clientX - bounds.left) / bounds.width : .5;
   const y = hover || event.detail ? (event.clientY - bounds.top) / bounds.height : .5;
-  const side = x < .33 ? -1 : x > .67 ? 1 : 0;
+  const side = x < .33 ? 1 : x > .67 ? -1 : 0;
   const height = y < .33 ? -13 : y > .67 ? -5 : -9;
   const zone = side + ':' + height;
   if (hover && zone === lastMascotZone) return;
