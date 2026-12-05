@@ -196,8 +196,14 @@ const codeExtensions = {
 };
 
 function addReplyDownloads(container, message) {
-  if (message.limit) return;
-  const blocks = Array.from((message.fileText || message.text).matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n([\s\S]*?)^ {0,3}\1[ \t]*(?=\r?$)/gm));
+  const text = message.fileText || message.text;
+  const blocks = Array.from(text.matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n([\s\S]*?)^ {0,3}\1[ \t]*(?=\r?$)/gm));
+  if (message.limit) {
+    const last = blocks.at(-1);
+    const rest = last ? text.slice(last.index + last[0].length) : text;
+    const unfinished = rest.match(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n([\s\S]+)/m);
+    if (unfinished?.[3].trim()) blocks.push(unfinished);
+  }
   if (message.editName && blocks.length !== 1) return;
   let count = 0;
   for (const [, , info, content] of blocks) {
@@ -207,13 +213,14 @@ function addReplyDownloads(container, message) {
     const extension = Object.hasOwn(codeExtensions, language.toLowerCase()) ? codeExtensions[language.toLowerCase()] : '';
     count++;
     const name = message.editName || explicitName || (extension === 'html' && count === 1 ? 'index.html' : `code-${count}.${extension || 'txt'}`);
-    const button = el('button', 'g reply-download', '↓ ' + name);
+    const downloadName = message.limit ? (name.includes('.') ? name.replace(/\.([^.]+)$/, '.partial.$1') : name + '.partial') : name;
+    const button = el('button', 'g reply-download', '↓ ' + downloadName + (message.limit ? ' · неполный файл' : ''));
     button.type = 'button';
     button.onclick = () => {
       const url = URL.createObjectURL(new Blob([content], { type: 'application/octet-stream' }));
       const link = el('a');
       link.href = url;
-      link.download = name;
+      link.download = downloadName;
       document.body.append(link);
       link.click();
       link.remove();
