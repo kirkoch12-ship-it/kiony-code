@@ -1,1 +1,822 @@
-LOADING_FROM_FILE
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<title>Kiony Code</title>
+<style>
+[hidden]{display:none!important}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:#1b1b1b;color:#d8d8d8;font:14px/1.55 ui-monospace,Menlo,Consolas,"Courier New",monospace;display:flex;flex-direction:column;height:100dvh;padding-bottom:env(safe-area-inset-bottom, 0px)}
+#auth{margin:auto;max-height:100%;overflow-y:auto;width:100%;max-width:340px;padding:0 16px;display:flex;flex-direction:column;gap:9px}
+#auth .t{color:#d97757;font-weight:700}
+.f{background:#141414;border:1px solid #3a3a3a;color:#fff;padding:9px 10px;border-radius:6px;font:inherit;outline:none}
+.f:focus{border-color:#d97757}
+button{background:#d8d8d8;color:#111;border:0;border-radius:6px;padding:9px;font:600 14px ui-monospace,monospace;cursor:pointer}
+button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
+#aerr{color:#f87171;min-height:20px}
+#head{margin:12px 12px 0;border:1px solid #3a3a3a;border-radius:10px;padding:12px 14px;display:flex;gap:16px;align-items:center}
+.crab{flex:0 0 auto;width:92px;height:auto;display:block}
+.info{min-width:0;flex:1}
+.info div{white-space:normal;word-break:break-word}
+.info b{color:#fff}
+.info .s{color:#8a8a8a}
+#log{flex:1;overflow-y:auto;padding:12px 14px;min-height:0}
+.msg{margin:8px 0;white-space:pre-wrap;word-break:break-word}
+.msg.user{background:#2c2c2c;border-radius:6px;padding:6px 10px;color:#fff}
+.msg.bot::before{content:"●";color:#fff;font-size:8px;vertical-align:middle;margin-right:8px}
+.copy-reply{display:grid;place-items:center;width:44px;height:44px;margin-top:4px;padding:0;background:transparent;color:#aaa}
+.copy-reply{-webkit-tap-highlight-color:transparent}
+@media (hover:hover) and (pointer:fine){.copy-reply:hover{color:#fff}}
+.copy-reply:focus-visible{outline:2px solid currentColor;outline-offset:-5px}
+.copy-reply-icon,.copy-reply-feedback{grid-area:1/1;width:17px;height:17px;position:relative;transition:opacity 150ms ease,transform 150ms ease}
+.copy-reply-icon::before,.copy-reply-icon::after{content:"";position:absolute;width:10px;height:11px;border:1.5px solid currentColor;border-radius:2px}
+.copy-reply-icon::before{top:0;left:0}
+.copy-reply-icon::after{top:4px;left:4px;background:#1b1b1b}
+.copy-reply-feedback{opacity:0;transform:scale(.85)}
+.copy-reply[data-feedback] .copy-reply-icon{opacity:0;transform:scale(.85)}
+.copy-reply[data-feedback] .copy-reply-feedback{opacity:1;transform:scale(1)}
+.copy-reply[data-feedback="✓"] .copy-reply-feedback::before{content:"";position:absolute;top:3px;left:4px;width:6px;height:10px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.copy-reply[data-feedback="!"] .copy-reply-feedback::before{content:"!";display:block;font-size:15px;line-height:17px}
+@media (prefers-reduced-motion:reduce){.copy-reply-icon,.copy-reply-feedback{transition:none}}
+.msg.sys{color:#8a8a8a}
+.msg.err{color:#f87171}
+.msg.hint{color:#e0a458;font-size:13px}
+.msg.limit-warning{display:flex;align-items:flex-start;gap:8px;padding:9px 10px;border:1px solid #84651f;border-radius:8px;background:#342a13;color:#ffe29a;font-size:13px}
+.limit-warning-content{min-width:0}
+.limit-warning-content strong{display:block;margin-bottom:4px}
+.limit-warning-cta{display:block;margin-top:8px;padding:5px 9px;background:#ffe29a;color:#29200e;border:1px solid #ffe29a;border-radius:5px;font:inherit;font-weight:bold}
+.limit-warning-icon{flex:none;font-size:16px;line-height:1.2}
+.msg.think{color:#d97757}
+#menu{margin:0 12px;border:1px solid #3a3a3a;border-radius:8px;background:#202020;flex-shrink:0;max-height:min(380px,55dvh);overflow-y:auto;overscroll-behavior:contain}
+#menu div{padding:7px 10px;cursor:pointer;display:flex;gap:14px}
+#menu div:hover{background:#2c2c2c}
+#menu span{color:#8a8a8a}
+@media (max-height:520px) {
+  body:has(#menu:not([hidden])) #head{display:none}
+}
+#inbox{flex-shrink:0;margin:8px 12px 0;border:1px solid #3a3a3a;border-radius:10px;padding:9px 12px;display:flex;gap:8px;align-items:center}
+#attachment-bar{flex-shrink:0;margin:4px 12px 0;padding:4px 8px;border:1px solid #3a3a3a;border-radius:7px;display:flex;align-items:center;gap:8px;font-size:12px}
+#attachment-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#attach,#remove-attachment{color:#bbb;background:transparent;padding:4px 7px;flex:none}
+.reply-download{display:block;max-width:100%;overflow-wrap:anywhere;margin-bottom:6px}
+.model-vision{margin-left:8px;color:#adc9f9;font-size:.85em}
+#inbox .p{color:#d97757}
+#in{flex:1;background:none;border:0;color:#fff;font:inherit;outline:none;min-width:0}
+#status{flex-shrink:0;padding:6px 14px 10px;color:#7a7a7a;font-size:12px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#mask{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:16px;z-index:9}
+#modal{background:#202020;border:1px solid #3a3a3a;border-radius:10px;padding:14px;width:100%;max-width:520px;max-height:85vh;overflow-y:auto}
+#modal h3{margin:0 0 10px;color:#fff;font-size:15px}
+.row{padding:8px 0;border-bottom:1px solid #2c2c2c}
+.row.on{color:#d97757}
+.tbtn{display:block;width:100%;background:none;color:#ddd;border:1px solid #3a3a3a;text-align:left;margin:5px 0;padding:9px}
+.tbtn:hover{border-color:#d97757}
+.tbtn:disabled{opacity:.4}
+.model-description{display:block;margin-top:4px;color:#aaa;font-size:.9em;line-height:1.35}
+.model-free{display:inline-block;margin-left:8px;padding:1px 6px;border-radius:5px;background:#173a28;color:#8ce4aa;font-weight:bold}
+.tier-free{--tier-accent:#8ce4aa}
+.tier-low{--tier-accent:#f5d47d}
+.tier-medium{--tier-accent:#ffb477}
+.tier-high{--tier-accent:#ff9393}
+.model-option{border-left:3px solid var(--tier-accent)}
+.model-option + .model-option{margin-top:5px}
+.model-option:hover{border-left-color:var(--tier-accent)}
+.row.plan-row{color:var(--tier-accent);display:flex;gap:8px}
+.plan-marker{color:#fff;flex:0 0 1em}
+#h4{color:#8ce4aa}
+.hintp{color:#8a8a8a;font-size:13px;margin-top:10px}
+</style>
+</head>
+<body>
+
+<div id="auth">
+  <div class="t">Kiony Code</div>
+  <input id="em" class="f" type="email" placeholder="почта" autocomplete="email">
+  <input id="pw" class="f" type="password" placeholder="пароль (от 6 символов)" autocomplete="current-password">
+  <button id="login">Войти</button>
+  <button id="reg" class="g">Регистрация</button>
+  <div id="aerr"></div>
+</div>
+
+<div id="head" hidden>
+  <svg class="crab" viewBox="0 0 352 220" aria-hidden="true">
+    <rect x="44" y="0" width="264" height="176" fill="#d97757"/>
+    <rect x="0" y="88" width="44" height="44" fill="#d97757"/>
+    <rect x="308" y="88" width="44" height="44" fill="#d97757"/>
+    <rect x="66" y="176" width="22" height="44" fill="#d97757"/>
+    <rect x="110" y="176" width="22" height="44" fill="#d97757"/>
+    <rect x="220" y="176" width="22" height="44" fill="#d97757"/>
+    <rect x="264" y="176" width="22" height="44" fill="#d97757"/>
+    <rect x="88" y="44" width="22" height="44" fill="#1b1b1b"/>
+    <rect x="242" y="44" width="22" height="44" fill="#1b1b1b"/>
+  </svg>
+  <div class="info">
+    <div><b>Kiony Code</b> <span class="s">v1.0</span></div>
+    <div id="h1" class="s"></div>
+    <div id="h2" class="s"></div>
+    <div id="h4" class="s" hidden></div>
+    <div id="h3" class="s"></div>
+  </div>
+</div>
+
+<div id="log" hidden></div>
+<div id="menu" hidden></div>
+<div id="attachment-bar" hidden><span id="attachment-name"></span><button id="remove-attachment" type="button" aria-label="Убрать вложение">×</button></div>
+<input id="attachment-input" type="file" hidden>
+<div id="inbox" hidden><button id="attach" type="button" aria-label="Прикрепить файл или изображение">📎</button><span class="p">❯</span><input id="in" autocomplete="off" placeholder="напиши запрос или / для команд"></div>
+<div id="status" hidden><span id="stL"></span><span>/ команды</span></div>
+<div id="mask" hidden><div id="modal"></div></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const API = '/api';
+const CMDS = [
+  ['/models', 'выбрать модель'], ['/plans', 'тарифы и подписка'], ['/limits', 'лимиты на сегодня'],
+  ['/code', 'ввести код активации'], ['/settings', 'настройки'], ['/clear', 'очистить чат'],
+  ['/agent', 'вкладка агента Telegram'], ['/chat', 'обычный чат'], ['/history', 'сохранённые чаты'], ['/open', 'открыть чат из истории'], ['/new', 'новый чат'],
+  ['/chats', 'чаты для агента'], ['/write', 'черновик через агента'], ['/send', 'отправить черновик'], ['/cancel', 'отменить черновик'],
+  ['/help', 'помощь'], ['/logout', 'выйти'],
+];
+let token = localStorage.getItem('kc_token') || '';
+let st = null, model = '', hist = [], busy = false, stopReq = false;
+let view = 'chat', curId = null;
+const LOG = { chat: [], agent: [] };
+
+const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
+function copyReplyButton(reply) {
+  const button = el('button', 'copy-reply');
+  button.type = 'button';
+  button.setAttribute('aria-label', 'Скопировать ответ');
+  const icon = el('span', 'copy-reply-icon');
+  icon.setAttribute('aria-hidden', 'true');
+  const feedback = el('span', 'copy-reply-feedback');
+  feedback.setAttribute('aria-hidden', 'true');
+  button.append(icon, feedback);
+  let reset;
+  button.onclick = async () => {
+    clearTimeout(reset);
+    try {
+      await navigator.clipboard.writeText(reply);
+      button.dataset.feedback = '✓';
+      button.setAttribute('aria-label', 'Ответ скопирован');
+    } catch {
+      button.dataset.feedback = '!';
+      button.setAttribute('aria-label', 'Не удалось скопировать ответ');
+    }
+    reset = setTimeout(() => {
+      delete button.dataset.feedback;
+      button.setAttribute('aria-label', 'Скопировать ответ');
+    }, 1600);
+  };
+  return button;
+}
+
+const codeExtensions = {
+  html: 'html', css: 'css', javascript: 'js', js: 'js', typescript: 'ts', ts: 'ts',
+  jsx: 'jsx', tsx: 'tsx', python: 'py', py: 'py', json: 'json', yaml: 'yaml', yml: 'yml',
+  markdown: 'md', md: 'md', text: 'txt', txt: 'txt', bash: 'sh', sh: 'sh', sql: 'sql',
+  xml: 'xml', svg: 'svg', csv: 'csv', rust: 'rs', go: 'go', java: 'java',
+  c: 'c', cpp: 'cpp', csharp: 'cs', php: 'php', ruby: 'rb', toml: 'toml',
+};
+
+function addReplyDownloads(container, message) {
+  if (message.limit) return;
+  const blocks = Array.from((message.fileText || message.text).matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n([\s\S]*?)^ {0,3}\1[ \t]*(?=\r?$)/gm));
+  if (message.editName && blocks.length !== 1) return;
+  let count = 0;
+  for (const [, , info, content] of blocks) {
+    const [language = '', filename] = info.trim().split(/\s+/);
+    const suggested = filename?.replace(/^filename=/, '') || language;
+    const explicitName = /^(?!\.{1,2}$)[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,170}\.[a-z\d]{1,16}$/iu.test(suggested) ? suggested : '';
+    const extension = Object.hasOwn(codeExtensions, language.toLowerCase()) ? codeExtensions[language.toLowerCase()] : '';
+    count++;
+    const name = message.editName || explicitName || (extension === 'html' && count === 1 ? 'index.html' : `code-${count}.${extension || 'txt'}`);
+    const button = el('button', 'g reply-download', '↓ ' + name);
+    button.type = 'button';
+    button.onclick = () => {
+      const url = URL.createObjectURL(new Blob([content], { type: 'application/octet-stream' }));
+      const link = el('a');
+      link.href = url;
+      link.download = name;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 15000);
+    };
+    container.append(button);
+  }
+}
+
+let pendingAttachment;
+let readingAttachment = false;
+
+function setAttachment(attachment) {
+  pendingAttachment = attachment;
+  $('#attachment-bar').hidden = !attachment;
+  $('#attachment-name').textContent = attachment?.name || '';
+  $('#in').placeholder = attachment?.type === 'text' ? 'напиши, что сделать с файлом'
+    : attachment?.type === 'image' ? 'задай вопрос о картинке'
+    : 'напиши запрос или / для команд';
+}
+
+async function readAttachment(file) {
+  if (!file || readingAttachment || busy) return;
+  readingAttachment = true;
+  try {
+    if (file.name.length > 200) throw new Error('Слишком длинное имя файла.');
+    if (/^image\/(png|jpeg|webp|gif|avif)$/.test(file.type)) {
+      if (file.size > 10 * 1024 * 1024) throw new Error('Выбери изображение до 10 МБ.');
+      const bitmap = await createImageBitmap(file);
+      try {
+        const scale = Math.min(1, 640 / Math.max(bitmap.width, bitmap.height));
+        const canvas = el('canvas');
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        setAttachment({ type: 'image', name: file.name, content: canvas.toDataURL('image/png') });
+      } finally {
+        bitmap.close();
+      }
+    } else {
+      if (file.size > 24 * 1024) throw new Error('Выбери текстовый файл UTF-8 до 24 КБ.');
+      let content;
+      try { content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); }
+      catch { throw new Error('Этот файл нельзя прочитать как текст UTF-8.'); }
+      if (content.includes('\0') || ['application/pdf', 'application/zip'].includes(file.type)) {
+        throw new Error('Для редактирования нужен текстовый файл или исходник кода.');
+      }
+      setAttachment({ type: 'text', name: file.name, content });
+    }
+    $('#in').focus();
+  } catch (error) {
+    say('err', error.message || 'Не удалось прочитать файл.');
+  } finally {
+    readingAttachment = false;
+  }
+}
+
+function drawLine(m) {
+  const d = el('div', 'msg ' + m.cls, m.img ? null : m.text);
+  if (m.cls === 'limit-warning') {
+    const icon = el('span', 'limit-warning-icon', '⚠︎');
+    icon.setAttribute('aria-hidden', 'true');
+    const content = el('div', 'limit-warning-content', m.text);
+    if (m.offer && st && st.planName !== 'Ultra') {
+      content.prepend(el('strong', null, m.offer));
+      const button = el('button', 'limit-warning-cta', 'Посмотреть платные тарифы');
+      button.type = 'button';
+      button.onclick = openPlans;
+      content.appendChild(button);
+    }
+    d.replaceChildren(icon, content);
+  }
+  if (m.img) d.innerHTML = `<img class="gen" alt="" src="${m.img}">`;
+  else if (m.cls === 'bot' && m.text) {
+    addReplyDownloads(d, m);
+    d.append(copyReplyButton(m.text));
+  }
+  if (m.attachmentName) d.append(el('div', 'model-description', '📎 ' + m.attachmentName));
+  $('#log').appendChild(d);
+}
+function draw() { $('#log').innerHTML = ''; LOG[view].forEach(drawLine); $('#log').scrollTop = 1e9; }
+const say = (cls, text, v = view, offer) => {
+  const line = { cls, text, offer };
+  LOG[v].push(line);
+  if (v === view) { drawLine(line); $('#log').scrollTop = 1e9; }
+};
+
+// Сохранённые чаты (в браузере, отдельно для каждого аккаунта). Free — 3 последних, платные — до 100.
+function loadChats() {
+  if (!st) return [];
+  try { return JSON.parse(localStorage.getItem('kc_chats_' + st.email) || '[]'); } catch (e) { return []; }
+}
+function saveChat() {
+  if (!st) return;
+  let list = loadChats().filter(c => c.id !== curId);
+  if (hist.length) {
+    if (!curId) curId = Date.now();
+    const first = hist.find(h => h.role === 'user');
+    list.push({ id: curId, title: first ? first.content.slice(0, 40) : 'Чат', msgs: hist, t: Date.now() });
+  }
+  list.sort((a, b) => b.t - a.t);
+  try { localStorage.setItem('kc_chats_' + st.email, JSON.stringify(list.slice(0, st.planName === 'Free' ? 3 : 100))); } catch (e) {}
+}
+function openChat(x) {
+  stopReq = true;
+  setAttachment(undefined);
+  hist = x.msgs.slice(); curId = x.id; view = 'chat';
+  LOG.chat = hist.map(h => h.img
+    ? { cls: 'bot', img: h.img }
+    : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content, attachmentName: h.attachmentName, editName: h.editName, limit: h.limit, fileText: h.fileText });
+  draw();
+  say('hint', `Открыт чат: ${x.title}`);
+}
+
+// Агент Telegram: команды и ответы идут во вкладку «агент», а не в обычный чат
+// Обновить счётчики (запросы, токены, расход) с сервера
+async function refresh() {
+  try { st = await call('/me'); renderHead(); } catch (e) {}
+}
+
+async function agentCmd(c, arg) {
+  const A = (cls, text) => say(cls, text, 'agent');
+  if (c === '/chats') {
+    const { dialogs } = await call('/chats');
+    if (!dialogs.length) return A('sys', 'Чатов пока нет. Запусти агента на устройстве (токен в /settings).');
+    return dialogs.forEach((d, i) => A('sys', `${i}. ${d.title} · ${d.type === 'user' ? 'личный' : d.type === 'group' ? 'группа' : 'канал'}${d.canPost ? '' : ' · писать нельзя'}`));
+  }
+  if (c === '/write') {
+    const m = arg.match(/^(\d+)\s+([\s\S]+)$/);
+    if (!m) return A('err', 'Формат: /write НОМЕР что написать (номер из /chats)');
+    const { id } = await call('/task/new', { index: Number(m[1]), instruction: m[2], model });
+    const short = id.slice(0, 8);
+    taskIds[short] = id;
+    A('sys', `Задача ${short}: агент читает переписку и готовит черновик…`);
+    pollTask(id, 'draft')
+      .then(t => { refresh(); if (t) { A('bot', t.draft); A('hint', `Отправить: /send ${short} · Отменить: /cancel ${short}`); } })
+      .catch(e => A('err', 'Ошибка: ' + e.message));
+    return;
+  }
+  if (c === '/cancel') {
+    const id = taskIds[arg];
+    if (!id) return A('err', 'Нет такой задачи. Номер берётся из строки «Задача …».');
+    await call('/task/cancel', { id });
+    return A('sys', 'Черновик отменён');
+  }
+  // /send
+  const id = taskIds[arg];
+  if (!id) return A('err', 'Нет такой задачи. Номер берётся из строки «Задача …».');
+  await call('/task/approve', { id });
+  A('sys', 'Подтверждено. Агент отправит сообщение через несколько секунд…');
+  pollTask(id, 'sent')
+    .then(t => { refresh(); if (t) A('sys', 'Сообщение отправлено ✓'); })
+    .catch(e => A('err', 'Ошибка: ' + e.message));
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// Все запросы идут через сервер. Ключ CometAPI на странице не нужен.
+async function call(path, body) {
+  const r = await fetch(API + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Ошибка ' + r.status);
+  return j;
+}
+
+function renderHead() {
+  if (!st) return;
+  const u = st.usage, l = st.limits;
+  const modelName = st.models.find(m => m.id === model)?.name || model;
+  $('#h1').textContent = `${st.planName} · ${modelName}`;
+  $('#h2').textContent = st.email;
+  $('#h3').textContent = `Остальные модели · запросы ${u.r}/${l.req} · токены ${u.t}/${l.tok} · $${u.c.toFixed(4)}/${l.bud} в день`;
+  $('#h4').hidden = !st.freeLimits;
+  if (st.freeLimits) $('#h4').textContent = freeUsageLine();
+  $('#stL').textContent = `план ${st.planName} · ${modelName}`;
+}
+
+function clearChat() {
+  setAttachment(undefined);
+  stopReq = true;
+  hist = [];
+  saveChat();
+  curId = null; view = 'chat'; LOG.chat = [];
+  draw();
+  say('sys', 'Чат очищен.');
+}
+
+function closeM() { $('#mask').hidden = true; }
+
+function modal(title, build) {
+  const box = $('#modal');
+  box.innerHTML = '';
+  box.append(el('h3', null, title));
+  build(box);
+  const x = el('button', 'g', 'Закрыть');
+  x.style.width = '100%'; x.style.marginTop = '10px';
+  x.onclick = closeM;
+  box.append(x);
+  $('#mask').hidden = false;
+}
+
+function openModels() {
+  modal(`Модели · план ${st.planName}`, box => {
+    st.models.forEach(m => {
+      const tier = m.free ? 'free' : m.outputPrice < 0.2 ? 'low' : m.outputPrice < 1 ? 'medium' : 'high';
+      const b = el('button', 'tbtn model-option tier-' + tier, `${m.id === model ? '● ' : ''}${m.name}`);
+      if (m.free) b.append(el('span', 'model-free', 'Free'));
+      else b.append(m.cap ? `  —  лимит ${m.cap} в день` : '  —  недоступна на плане');
+      if (m.vision) b.append(el('span', 'model-vision', 'Картинки'));
+      if (m.description) b.appendChild(el('span', 'model-description', m.description));
+      b.disabled = !m.cap;
+      b.onclick = () => { closeM(); selectModel(m); };
+      box.append(b);
+    });
+  });
+}
+
+function openPlans() {
+  modal('Тарифы', box => {
+    const tiers = { Free: 'free', Starter: 'low', Pro: 'medium', Ultra: 'high' };
+    st.plans.forEach(p => {
+      const active = p.name === st.planName;
+      const row = el('div', 'row plan-row tier-' + tiers[p.name]);
+      const marker = el('span', 'plan-marker', active ? '●' : '');
+      marker.setAttribute('aria-hidden', 'true');
+      if (active) row.setAttribute('aria-current', 'true');
+      row.append(marker, el('span', null,
+        `${p.name}   $${p.m}/мес · $${p.w}/нед   запросов ${p.req}, токенов ${p.tok}, расход $${p.bud}/день`));
+      box.append(row);
+    });
+    box.append(el('div', 'hintp', 'Купить подписку: напиши @kionylixe в Telegram. После оплаты введи полученный код командой /code КОД.'));
+  });
+}
+
+async function openSettings() {
+  const tg = await call('/tg');
+  modal('Настройки', box => {
+    box.append(el('div', 'row', `Аккаунт: ${st.email}`));
+    box.append(el('div', 'row', `План: ${st.planName}${st.until ? ' до ' + new Date(st.until).toLocaleDateString('ru') : ''}`));
+    const a = el('button', 'tbtn', 'Очистить чат');
+    a.onclick = () => { closeM(); clearChat(); };
+    const b = el('button', 'tbtn', 'Выйти из аккаунта');
+    b.onclick = () => { closeM(); logout(); };
+    box.append(a, b);
+
+    box.append(el('div', 'hintp', 'Telegram-агент. api_id и api_hash возьми на my.telegram.org → API development tools.'));
+    const apiId = el('input', 'f'); apiId.placeholder = 'api_id (число)'; apiId.value = tg.apiId || '';
+    const apiHash = el('input', 'f'); apiHash.placeholder = tg.hasHash ? 'api_hash сохранён (впиши новый, чтобы заменить)' : 'api_hash';
+    const dev = el('select', 'f');
+    [['pc', 'ПК'], ['phone', 'Телефон (Termux)']].forEach(([v, t]) => {
+      const o = el('option', null, t); o.value = v; if (tg.device === v) o.selected = true; dev.appendChild(o);
+    });
+    const consent = el('input'); consent.type = 'checkbox'; consent.checked = !!tg.consentAt;
+    const cl = el('label', 'hintp', 'Я понимаю, что Telegram может ограничить или заблокировать аккаунт за автоматизацию. Защита (паузы 30 минут, подтверждение каждого сообщения, только знакомые чаты) снижает риск, но полностью его не исключает. Ответственность за свой аккаунт беру на себя.');
+    cl.prepend(consent);
+    const save = el('button', 'tbtn', 'Сохранить Telegram');
+    save.onclick = async () => {
+      try {
+        await call('/tg', { apiId: apiId.value, apiHash: apiHash.value, device: dev.value, consent: consent.checked });
+        closeM(); say('sys', 'Настройки Telegram сохранены');
+      } catch (e) { closeM(); say('err', 'Ошибка: ' + e.message); }
+    };
+    const get = el('button', 'tbtn', 'Получить токен агента');
+    get.onclick = async () => {
+      try {
+        const { token } = await call('/agent/token', {});
+        closeM();
+        say('sys', 'Токен агента (храни как пароль): ' + token);
+        say('sys', dev.value === 'phone'
+          ? 'Телефон: установи Termux, выполни pkg install nodejs, положи файл tg-agent.mjs в папку и запусти: npm i telegram && node tg-agent.mjs'
+          : 'ПК: установи Node.js с nodejs.org, в папке с файлом tg-agent.mjs выполни: npm i telegram && node tg-agent.mjs');
+      } catch (e) { closeM(); say('err', 'Ошибка: ' + e.message); }
+    };
+    const dl = el('a', 'tbtn', 'Скачать агента (tg-agent.mjs)');
+    dl.href = '/tg-agent.mjs'; dl.download = 'tg-agent.mjs'; dl.style.textDecoration = 'none';
+    box.append(dl, apiId, apiHash, dev, cl, save, get);
+  });
+}
+
+function logout() {
+  localStorage.removeItem('kc_token');
+  location.reload();
+}
+
+function showMenu(v) {
+  const m = $('#menu');
+  if (!v.startsWith('/')) { m.hidden = true; return; }
+  const word = v.split(' ')[0].toLowerCase();
+  const list = CMDS.filter(c => c[0].startsWith(word));
+  m.innerHTML = '';
+  list.forEach(([c, d]) => {
+    const r = el('div');
+    r.append(el('b', null, c), el('span', null, d));
+    r.onclick = () => { $('#in').value = c + ' '; $('#in').focus(); showMenu($('#in').value); };
+    m.appendChild(r);
+  });
+  m.hidden = !list.length;
+}
+
+const reasoningLabels = {
+  auto: 'По умолчанию', none: 'Отключены', off: 'Отключены', on: 'Включены',
+  minimal: 'Минимальный', low: 'Низкий', medium: 'Средний',
+  high: 'Высокий', xhigh: 'Очень высокий', max: 'Максимальный',
+};
+const reasoningWarning = 'Рассуждения и ответ делят один лимит токенов. Модель может израсходовать его до вывода текста. Использованные токены засчитаются.';
+
+const reasoningKey = selected => 'kc_reasoning_' + st.email + ':' + selected.id;
+const reasoningPreferences = new Map();
+
+function preferredReasoning(selected) {
+  const key = reasoningKey(selected);
+  let saved = reasoningPreferences.get(key);
+  try { saved ??= localStorage.getItem(key); } catch {}
+  return selected.reasoningLevels?.includes(saved) ? saved : selected.reasoningDefault || 'auto';
+}
+
+function openReasoning(selected) {
+  const current = preferredReasoning(selected);
+  modal('Рассуждения · ' + selected.name, box => {
+    box.append(el('div', 'msg limit-warning', '⚠ ' + reasoningWarning));
+    const levels = selected.reasoningDefault ? selected.reasoningLevels : ['auto', ...selected.reasoningLevels];
+    levels.forEach(level => {
+      const button = el('button', 'tbtn', (level === current ? '● ' : '') + reasoningLabels[level]);
+      button.onclick = () => {
+        const key = reasoningKey(selected);
+        reasoningPreferences.set(key, level);
+        try { localStorage.setItem(key, level); } catch {}
+        closeM();
+        say('sys', 'Рассуждения · ' + reasoningLabels[level]);
+      };
+      box.append(button);
+    });
+  });
+}
+
+function selectModel(selected) {
+  model = selected.id;
+  try { localStorage.setItem('kc_model_' + st.email, model); } catch {}
+  renderHead();
+  say('sys', 'Модель: ' + selected.name);
+  if (selected.reasoningLevels?.length) openReasoning(selected);
+}
+
+async function enter() {
+  st = await call('/me');
+  $('#auth').hidden = true; $('#head').hidden = false; $('#log').hidden = false;
+  $('#inbox').hidden = false; $('#status').hidden = false;
+  let savedModel;
+  try { savedModel = localStorage.getItem('kc_model_' + st.email); } catch {}
+  model = st.models.find(m => m.id === savedModel && m.cap)?.id
+    || st.models.find(m => m.free && m.cap)?.id
+    || st.models.find(m => m.cap)?.id
+    || '';
+  renderHead();
+  if (!$('#log').childElementCount) say('sys', 'Добро пожаловать в Kiony Code. Напиши запрос или / для команд.');
+  $('#in').focus();
+}
+
+async function auth(action) {
+  $('#aerr').textContent = '';
+  try {
+    const j = await call('/auth', { action, email: $('#em').value, password: $('#pw').value });
+    token = j.token; localStorage.setItem('kc_token', token);
+    await enter();
+  } catch (e) { $('#aerr').textContent = e.message; }
+}
+
+let taskIds = {};
+async function pollTask(id, want) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < 240000) {
+    await sleep(2500);
+    const t = await call('/task?id=' + encodeURIComponent(id));
+    if (t.status === want) return t;
+    if (t.status === 'error') { say('err', 'Ошибка: ' + t.error, 'agent'); return null; }
+    if (t.status === 'cancelled') return null;
+  }
+  say('err', 'Агент не ответил за 4 минуты. Проверь, что он запущен на устройстве.', 'agent');
+  return null;
+}
+
+function freeUsageLine() {
+  const { freeUsage: u, freeLimits: l } = st;
+  return `Модели Free · запросы ${u.r}/${l.req} · токены ${u.t}/${l.tok} в день`;
+}
+
+async function command(line) {
+  const [c, ...r] = line.trim().split(/\s+/);
+  const arg = r.join(' ');
+  if (['/chats', '/write', '/send', '/cancel'].includes(c)) return agentCmd(c, arg);
+  if (c === '/models') return openModels();
+  if (c === '/plans') return openPlans();
+  if (c === '/settings') return openSettings();
+  if (c === '/limits') {
+    await refresh();
+    const l = st.limits, u = st.usage;
+    const lines = [`Остальные модели · план ${st.planName} · запросы ${u.r}/${l.req}, токены ${u.t}/${l.tok}, расход $${u.c.toFixed(5)}/${l.bud} в день. Сообщение до ${l.inTok} токенов, ответ до ${l.maxTok}.`];
+    if (st.freeLimits) lines.unshift(`${freeUsageLine()}. Сообщение до ${st.freeLimits.inTok} токенов, ответ до ${st.freeLimits.maxTok}. Квота общая для моделей с меткой Free.`);
+    return say('sys', lines.join('\n'));
+  }
+  if (c === '/model') {
+    const m = st.models.find(x => x.id === arg);
+    if (!m) return say('err', 'Нет такой модели. Открой /models');
+    if (!m.cap) return say('err', `${m.name} недоступна на плане ${st.planName}`);
+    return selectModel(m);
+  }
+  if (c === '/code') {
+    const j = await call('/code', { code: arg });
+    say('sys', `План ${j.plan} активирован`);
+    return enter();
+  }
+  if (c === '/chats') {
+    const { dialogs } = await call('/chats');
+    if (!dialogs.length) return say('sys', 'Чатов пока нет. Запусти агента на устройстве (токен в /settings).');
+    return dialogs.forEach((d, i) => say('sys', `${i}. ${d.title} · ${d.type === 'user' ? 'личный' : d.type === 'group' ? 'группа' : 'канал'}${d.canPost ? '' : ' · писать нельзя'}`));
+  }
+  if (c === '/write') {
+    const m = arg.match(/^(\d+)\s+([\s\S]+)$/);
+    if (!m) return say('err', 'Формат: /write НОМЕР что написать (номер из /chats)');
+    const { id } = await call('/task/new', { index: Number(m[1]), instruction: m[2], model });
+    const short = id.slice(0, 8);
+    taskIds[short] = id;
+    say('sys', `Задача ${short}: агент читает переписку и готовит черновик…`);
+    pollTask(id, 'draft')
+      .then(t => { if (t) { say('bot', t.draft); say('hint', `Отправить: /send ${short} · Отменить: /cancel ${short}`); } })
+      .catch(e => say('err', 'Ошибка: ' + e.message));
+    return;
+  }
+  if (c === '/send' || c === '/cancel') {
+    const id = taskIds[arg];
+    if (!id) return say('err', 'Нет такой задачи. Номер берётся из строки «Задача …».');
+    if (c === '/cancel') { await call('/task/cancel', { id }); return say('sys', 'Черновик отменён'); }
+    await call('/task/approve', { id });
+    say('sys', 'Подтверждено. Агент отправит сообщение через несколько секунд…');
+    pollTask(id, 'sent')
+      .then(t => { if (t) say('sys', 'Сообщение отправлено ✓'); })
+      .catch(e => say('err', 'Ошибка: ' + e.message));
+    return;
+  }
+  if (c === '/agent') {
+    view = 'agent'; draw();
+    if (!LOG.agent.length) say('hint', 'Агент: /chats, /write НОМЕР задача, /send КОД, /cancel КОД. Обычный чат: /chat', 'agent');
+    return;
+  }
+  if (c === '/chat') { view = 'chat'; return draw(); }
+  if (c === '/history') {
+    const list = loadChats();
+    if (!list.length) return say('sys', 'Сохранённых чатов пока нет.');
+    list.forEach((x, i) => say('sys', `${i}. ${x.title} · ${new Date(x.t).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`));
+    return say('hint', 'Открыть: /open НОМЕР · Новый чат: /new');
+  }
+  if (c === '/open') {
+    const x = loadChats()[Number(arg)];
+    if (!x) return say('err', 'Нет такого чата. Список: /history');
+    return openChat(x);
+  }
+  if (c === '/new') {
+    saveChat();
+    stopReq = true;
+    hist = []; curId = null; view = 'chat'; LOG.chat = [];
+    draw();
+    return say('sys', 'Новый чат.');
+  }
+  if (c === '/clear') return clearChat();
+  if (c === '/help') return say('sys', '/models — модели · /model ID — выбрать · /plans — тарифы · /limits — лимиты · /code КОД — активировать план · /settings — настройки · /clear — очистить чат · /logout — выйти');
+  if (c === '/logout') return logout();
+  say('err', 'Неизвестная команда. /help');
+}
+
+const dailyLimitHelp = 'Текущий лимит обновится на следующий день.';
+
+const planOffers = {
+  budget: 'Повысьте тарифный план для увеличения дневного бюджета',
+  tokens: 'Повысьте тарифный план, чтобы получить больше токенов в день',
+  requests: 'Повысьте тарифный план, чтобы отправлять больше запросов в день',
+  response: 'Повысьте тарифный план для более длинных ответов',
+  input: 'Повысьте тарифный план, чтобы отправлять более длинные сообщения',
+};
+
+function showLimitWarning(text, limit) {
+  say('limit-warning', text, view, planOffers[limit]);
+}
+
+function showLimitErrorHelp(message) {
+  if (message.startsWith('Дневного бюджета')) showLimitWarning(dailyLimitHelp, 'budget');
+  else if (message.startsWith('Дневного остатка токенов')) showLimitWarning(dailyLimitHelp, 'tokens');
+  else if (message.startsWith('Лимит запросов на сегодня исчерпан')) showLimitWarning(dailyLimitHelp, 'requests');
+  else if (/лимит \d+ в день исчерпан$/.test(message)) showLimitWarning('Дневной лимит этой модели обновится на следующий день.');
+  else if (message.startsWith('Лимит генерации исчерпан')) showLimitWarning('Разбей задачу на части.');
+  else if (message.startsWith('Сообщение длиннее')) showLimitWarning('Разбей задачу на части.', 'input');
+  else if (/^(Дневной лимит приостановлен|Провайдер превысил выделенный лимит)/.test(message)) showLimitWarning('Расход провайдера вышел за выделенный лимит. Дождись обновления дневных лимитов.');
+}
+
+async function run(text) {
+  if (view === 'agent') return say('hint', 'Ты в агенте. Команды: /chats, /write НОМЕР задача, /send КОД, /cancel КОД. Обычный чат: /chat', 'agent');
+  const selected = st.models.find(m => m.id === model && m.cap);
+  if (!selected) return say('err', 'Модель недоступна на твоём плане. Выбери другую: /models');
+  const attachment = pendingAttachment;
+  if (attachment?.type === 'image' && !selected.vision) {
+    $('#in').value = text;
+    return say('hint', 'Для картинки выбери модель с меткой «Картинки» в /models.');
+  }
+  const previousReply = hist.at(-1);
+  const continuation = !attachment && previousReply?.role === 'assistant' && /^(продолж|допиши|continue\b)/i.test(text);
+  const userLine = { cls: 'user', text: '❯ ' + text, attachmentName: attachment?.name };
+  LOG.chat.push(userLine);
+  drawLine(userLine);
+  const requestHistory = hist;
+  requestHistory.push({ role: 'user', content: text, attachmentName: attachment?.name, continuation });
+  const t0 = Date.now();
+  const sp = el('div', 'msg think', '✻ Думаю…');
+  $('#log').appendChild(sp);
+  $('#log').scrollTop = 1e9;
+  const tick = setInterval(() => { sp.textContent = `✻ Думаю… ${((Date.now() - t0) / 1000).toFixed(1)} с`; }, 150);
+  try {
+    // Ответ готовится в фоне: сначала получаем номер задачи, потом ждём результат
+    stopReq = false;
+    const stopLine = el('div', 'msg hint', '■ Остановить');
+    stopLine.id = 'stopLine';
+    stopLine.style.cursor = 'pointer';
+    stopLine.onclick = () => { stopReq = true; };
+    $('#log').appendChild(stopLine);
+    const level = preferredReasoning(selected);
+    const { jobId } = await call('/chat', { model, messages: hist.slice(-12).map(({ role, content, continuation }) => ({ role, content, continuation })), attachment, reasoning: level === 'auto' ? undefined : level });
+    let res;
+    for (;;) {
+      await sleep(1500);
+      if (stopReq) throw new Error('остановлено');
+      res = await call('/job?id=' + encodeURIComponent(jobId));
+      if (res.status !== 'pending') break;
+      if (Date.now() - t0 > 170000) throw new Error('истекло время ожидания ответа. Выбери другую модель: /models');
+    }
+    if (res.status === 'error') throw new Error(res.error);
+    if (stopReq || hist !== requestHistory) throw new Error('остановлено');
+    const editName = attachment?.type === 'text' ? attachment.name : continuation ? previousReply.editName : undefined;
+    let fileText;
+    if (continuation && previousReply.limit) {
+      const previousText = previousReply.fileText || previousReply.content;
+      const fences = previousText.match(/^ {0,3}(?:`{3,}|~{3,}).*$/gm) || [];
+      if (fences.length % 2 === 1) {
+        const opening = fences.at(-1).match(/^ {0,3}(`{3,}|~{3,})/)[1];
+        // Models sometimes repeat the Markdown opening fence when resuming.
+        const lines = res.reply.split(/\r?\n/);
+        const first = lines[0].trim();
+        const restart = first.startsWith(opening) && first.length > opening.length;
+        const suffix = restart ? res.reply.slice(res.reply.indexOf('\n') + 1) : res.reply;
+        fileText = previousText + suffix;
+      }
+    }
+    hist.push({ role: 'assistant', content: res.reply, editName, limit: res.limit, fileText });
+    if (attachment && pendingAttachment === attachment) setAttachment(undefined);
+    saveChat();
+    sp.remove();
+    const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit, fileText };
+    LOG.chat.push(replyLine);
+    drawLine(replyLine);
+    $('#log').scrollTop = 1e9;
+    if (res.limit === 'tokens') showLimitWarning('Ответ остановлен на доступном остатке токенов на сегодня. ' + dailyLimitHelp, 'tokens');
+    if (res.limit === 'budget') showLimitWarning('Ответ остановлен на доступном денежном остатке на сегодня. ' + dailyLimitHelp, 'budget');
+    if (res.limit === 'response') showLimitWarning('Достигнут предел длины ответа. Попроси продолжить с места остановки.', 'response');
+  } catch (e) {
+    requestHistory.pop();
+    if (hist === requestHistory) saveChat();
+    sp.remove();
+    if (e.message === 'остановлено') say('sys', 'Остановлено. Можно писать дальше.');
+    else {
+      say('err', 'Ошибка: ' + e.message);
+      showLimitErrorHelp(e.message);
+      if (/endpoint|unavailable|closed|недоступ|время ожидания/i.test(e.message)) say('hint', 'Можно выбрать другую модель: /models');
+    }
+  } finally {
+    clearInterval(tick);
+    document.getElementById('stopLine')?.remove();
+    try {
+      st = await call('/me');
+      renderHead();
+    } catch {
+      say('hint', 'Не удалось обновить счётчики. Посмотри остаток через /limits.');
+    }
+  }
+}
+
+$('#mask').onclick = e => { if (e.target.id === 'mask') closeM(); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && busy) stopReq = true; });
+$('#login').onclick = () => auth('login');
+$('#reg').onclick = () => auth('register');
+$('#pw').addEventListener('keydown', e => { if (e.key === 'Enter') auth('login'); });
+$('#attach').onclick = () => {
+  if (!busy && !readingAttachment && view === 'chat') $('#attachment-input').click();
+};
+$('#remove-attachment').onclick = () => { if (!busy) setAttachment(undefined); };
+$('#attachment-input').onchange = event => {
+  const input = event.target;
+  readAttachment(input.files[0]);
+  input.value = '';
+};
+$('#in').addEventListener('input', e => showMenu(e.target.value));
+$('#in').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  if (readingAttachment) return;
+  const t = e.target.value.trim() || (pendingAttachment?.type === 'image' && view === 'chat' ? 'Опиши эту картинку.' : '');
+  e.target.value = '';
+  showMenu('');
+  if (!t) return;
+  if (t.startsWith('/')) {
+    say('user', '❯ ' + t);
+    command(t).catch(err => say('err', 'Ошибка: ' + err.message));
+    return;
+  }
+  if (busy) return say('hint', 'Ответ ещё готовится. Нажми ■ Остановить или дождись ответа.');
+  busy = true;
+  run(t).catch(err => say('err', 'Ошибка: ' + err.message)).finally(() => { busy = false; });
+});
+
+if (token) enter().catch(() => { token = ''; localStorage.removeItem('kc_token'); });
+</script>
+</body>
+</html>
