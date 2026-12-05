@@ -128,7 +128,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 @media (max-height:520px) {
   body:has(#menu:not([hidden])) #head{display:none}
 }
-#inbox{flex-shrink:0;margin:8px 12px 0;border:1px solid #3a3a3a;border-radius:10px;padding:9px 12px;display:flex;gap:8px;align-items:center}
+#inbox{position:relative;flex-shrink:0;margin:8px 12px 0;border:1px solid #3a3a3a;border-radius:10px;padding:9px 12px;display:flex;gap:8px;align-items:center}
 #attachment-bar{flex-shrink:0;margin:4px 12px 0;padding:4px 8px;border:1px solid #3a3a3a;border-radius:7px;display:flex;align-items:center;gap:8px;font-size:12px}
 .attachment-photo{display:block;max-width:100%;max-height:240px;border-radius:7px;margin-top:6px}.attachment-photo.draft{width:54px;height:46px;object-fit:cover;margin:0}
 .reply-prose h3{margin:6px 0;font-size:1.15em}.reply-prose code{background:#303030;padding:1px 3px;border-radius:3px}
@@ -195,6 +195,26 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
   35%{opacity:1;text-shadow:0 0 12px #ffcb57}
   100%{text-shadow:none}
 }
+#inbox .reasoning-burst{
+  position:absolute;inset:0;overflow:hidden;border-radius:inherit;pointer-events:none;
+}
+.reasoning-rays{
+  position:absolute;top:0;bottom:0;width:50%;left:50%;
+  background:
+    linear-gradient(90deg,transparent,#d69a25 45%,#fff1ad) 0 29% / 30% 1px no-repeat,
+    linear-gradient(90deg,transparent,#e5a933 40%,#fff4c2) 0 50% / 55% 2px no-repeat,
+    linear-gradient(90deg,transparent,#d69a25 55%,#ffe285) 0 71% / 38% 1px no-repeat;
+  filter:drop-shadow(0 0 4px #ffc953);
+  animation:reasoning-rays-out 760ms cubic-bezier(.18,.65,.24,1) both;
+}
+.reasoning-rays-left{left:auto;right:50%;scale:-1 1;--ray-direction:-1}
+@keyframes reasoning-rays-out{
+  0%{transform:translateX(calc(-55% * var(--ray-direction,1)));opacity:0}
+  22%{opacity:1}
+  70%{opacity:.8}
+  100%{transform:translateX(calc(97% * var(--ray-direction,1)));opacity:0}
+}
+@media(prefers-reduced-motion:reduce){.reasoning-burst{display:none}}
 </style>
 </head>
 <body>
@@ -776,6 +796,17 @@ function preferredReasoning(selected) {
   return selected.reasoningLevels?.includes(saved) ? saved : selected.reasoningDefault || 'auto';
 }
 
+function playReasoningBurst() {
+  const inbox = $('#inbox');
+  inbox.querySelector('.reasoning-burst')?.remove();
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const burst = el('span', 'reasoning-burst');
+  burst.setAttribute('aria-hidden', 'true');
+  burst.append(el('span', 'reasoning-rays reasoning-rays-left'), el('span', 'reasoning-rays'));
+  burst.addEventListener('animationend', () => burst.remove(), { once: true });
+  inbox.append(burst);
+}
+
 function openReasoning(selected) {
   const current = preferredReasoning(selected);
   modal('Рассуждения · ' + selected.name, box => {
@@ -788,6 +819,7 @@ function openReasoning(selected) {
         reasoningPreferences.set(key, level);
         try { localStorage.setItem(key, level); } catch {}
         closeM();
+        if (level === 'max') playReasoningBurst();
         const line = { cls: 'sys', text: 'Рассуждения · ', reasoningLevel: level };
         logLines.push(line);
         drawLine(line);
