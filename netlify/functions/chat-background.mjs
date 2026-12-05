@@ -28,41 +28,47 @@ async function checkFreePricing(base, modelId) {
 
 function prepareMessages(messages, inputLimit, historyAsTranscript) {
   const maxChars = inputLimit * 3;
-  const prepared = messages.slice(-12).map(m => ({
-    role: m?.role === 'assistant' ? 'assistant' : 'user',
-    content: String(m?.content ?? '').slice(0, maxChars + 1),
-  }));
-  if (!prepared.length) throw new Error('Пустой запрос');
-  if (prepared.at(-1).content.length > maxChars) {
+  const recent = messages.slice(-16);
+  const current = { role: 'user', content: String(recent.at(-1)?.content ?? '') };
+  if (!recent.length) throw new Error('Пустой запрос');
+  if (current.content.length > maxChars) {
     throw new Error(`Сообщение длиннее ${inputLimit} токенов на твоём плане`);
   }
+  const contextLimit = maxChars + Math.min(24000, Math.max(3600, maxChars * 2));
   const latest = messages.at(-1);
   const previous = messages.at(-2);
   if (latest?.continuation === true && previous?.role === 'assistant') {
-    const goal = messages.slice(-12, -2).findLast(m => m?.role === 'user' && !m.continuation);
-    const request = prepared.at(-1).content;
+    const goal = recent.slice(0, -2).findLast(m => m?.role === 'user' && !m.continuation);
+    const request = current.content;
     const instruction = '\nПродолжи с последнего символа. Верни только продолжение, без повторов и нового открывающего блока кода. Если блок уже открыт, закрой его после завершения.\nКонец прошлого ответа:\n';
     const prefix = `Запрос: ${request}\nИсходная задача: ${String(goal?.content ?? '').slice(0, Math.floor(maxChars / 5))}${instruction}`;
-    if (prefix.length < maxChars) {
-      const tail = String(previous.content ?? '').slice(-(maxChars - prefix.length));
+    if (prefix.length < contextLimit) {
+      const tail = String(previous.content ?? '').slice(-(contextLimit - prefix.length));
       return [{ role: 'user', content: prefix + tail }];
     }
   }
-  let length = prepared.reduce((chars, m) => chars + m.content.length, 0);
-  while (length > maxChars && prepared.length > 1) {
-    length -= prepared.shift().content.length;
+  const history = [];
+  let remaining = contextLimit - current.content.length - 160;
+  const omitted = '\n[Часть сообщения опущена]\n';
+  for (const message of recent.slice(0, -1).reverse()) {
+    const original = String(message?.content ?? '');
+    if (!original.trim()) continue;
+    const available = remaining - 48;
+    if (available < 120) break;
+    // Keep room for both the previous answer and the prompt that produced it.
+    const perMessage = Math.min(available, Math.floor(contextLimit * .65));
+    const head = Math.floor((perMessage - omitted.length) * .4);
+    const content = original.length <= perMessage ? original
+      : original.slice(0, head) + omitted + original.slice(-(perMessage - omitted.length - head));
+    history.unshift({ role: message?.role === 'assistant' ? 'assistant' : 'user', content });
+    remaining -= content.length + 48;
   }
-  // Beam requires reasoning_content on assistant turns. Saved and mixed-model
-  // chats have only visible text, so send those turns as quoted context.
-  if (historyAsTranscript) {
-    const current = prepared.pop();
-    while (prepared.length) {
-      const content = `Предыдущие сообщения (контекст беседы, JSON):\n${JSON.stringify(prepared)}\n\nТекущий запрос пользователя:\n${current.content}`;
-      if (content.length <= maxChars) return [{ role: 'user', content }];
-      prepared.shift();
-    }
-    return [{ role: 'user', content: current.content }];
+  // Some providers require reasoning metadata on native assistant turns.
+  if (historyAsTranscript && history.length) {
+    return [{ role: 'user', content:
+      `Предыдущие сообщения (контекст беседы, JSON):\n${JSON.stringify(history)}\n\nТекущий запрос пользователя:\n${current.content}` }];
   }
+  const prepared = [...history, current];
   return prepared;
 }
 
