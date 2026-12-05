@@ -141,7 +141,11 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
   <input id="email-code" class="f" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="код из письма" aria-label="Код из письма" hidden>
   <button id="login">Войти</button>
   <button id="reg" class="g">Регистрация</button>
-  <div id="aerr"></div>
+  <button id="google-login" class="g" hidden>Войти через Google</button>
+  <input id="workos-code" class="f" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="код из письма" aria-label="Код для входа" hidden>
+  <button id="workos-verify" class="g" hidden>Войти по коду</button>
+  <button id="workos-send" class="g" hidden>Получить код на почту</button>
+  <div id="aerr" role="status"></div>
 </div>
 
 <div id="head" hidden>
@@ -687,6 +691,81 @@ async function enter() {
 let verificationEmail;
 let authPending = false;
 
+async function completeSignIn(sessionToken) {
+  token = sessionToken;
+  localStorage.setItem('kc_token', token);
+  await enter();
+}
+
+async function setupGoogleSignIn() {
+  const config = await call('/auth/config');
+  if (config.workos) {
+    $('#workos-send').hidden = false;
+    if (!config.emailRegistration) $('#reg').hidden = true;
+  }
+  if (!config.google) return;
+  const [app, firebaseAuth] = await Promise.all([
+    import('https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js'),
+    import('https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js'),
+  ]);
+  const googleAuth = firebaseAuth.initializeAuth(app.initializeApp(config.google), {
+    persistence: firebaseAuth.inMemoryPersistence,
+    popupRedirectResolver: firebaseAuth.browserPopupRedirectResolver,
+  });
+  const button = $('#google-login');
+  if (!config.emailRegistration) $('#reg').hidden = true;
+  button.hidden = false;
+  button.onclick = async () => {
+    if (authPending) return;
+    authPending = true;
+    button.disabled = true;
+    $('#aerr').textContent = '';
+    try {
+      const credential = await firebaseAuth.signInWithPopup(googleAuth, new firebaseAuth.GoogleAuthProvider());
+      const idToken = await credential.user.getIdToken();
+      const session = await call('/auth/google', { idToken });
+      await completeSignIn(session.token);
+    } catch (error) {
+      if (error.code === 'auth/popup-blocked') {
+        $('#aerr').textContent = 'Разреши всплывающие окна и попробуй ещё раз.';
+      } else if (error.code !== 'auth/popup-closed-by-user') {
+        $('#aerr').textContent = error.code ? 'Не удалось войти через Google. Попробуй ещё раз.' : error.message;
+      }
+    } finally {
+      button.disabled = false;
+      authPending = false;
+    }
+  };
+}
+
+let workosEmail;
+
+async function signInWithEmailCode(verify) {
+  if (authPending) return;
+  authPending = true;
+  const email = $('#em').value.trim().toLowerCase();
+  const field = $('#workos-code');
+  $('#aerr').textContent = '';
+  try {
+    const result = await call('/auth/workos', { email, code: verify ? field.value.trim() : undefined });
+    if (result.verificationRequired) {
+      workosEmail = email;
+      field.value = '';
+      field.hidden = false;
+      $('#workos-verify').hidden = false;
+      $('#aerr').textContent = 'Код отправлен. Проверь почту и введи шесть цифр из письма.';
+      field.focus();
+    } else {
+      field.value = '';
+      await completeSignIn(result.token);
+    }
+  } catch (error) {
+    $('#aerr').textContent = error.message;
+  } finally {
+    authPending = false;
+  }
+}
+
 async function auth(action) {
   if (authPending) return;
   authPending = true;
@@ -706,10 +785,8 @@ async function auth(action) {
       codeField.focus();
       return;
     }
-    token = j.token;
-    localStorage.setItem('kc_token', token);
     codeField.value = '';
-    await enter();
+    await completeSignIn(j.token);
   } catch (e) {
     $('#aerr').textContent = e.message;
   } finally {
@@ -898,7 +975,15 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && busy) stop
 $('#login').onclick = () => auth('login');
 $('#reg').onclick = () => auth('register');
 $('#email-code').addEventListener('keydown', event => { if (event.key === 'Enter') auth('register'); });
+$('#workos-send').onclick = () => signInWithEmailCode(false);
+$('#workos-verify').onclick = () => signInWithEmailCode(true);
+$('#workos-code').addEventListener('keydown', event => { if (event.key === 'Enter') signInWithEmailCode(true); });
 $('#em').addEventListener('input', () => {
+  if ($('#em').value.trim().toLowerCase() !== workosEmail) {
+    $('#workos-code').hidden = true;
+    $('#workos-code').value = '';
+    $('#workos-verify').hidden = true;
+  }
   if ($('#em').value.trim().toLowerCase() === verificationEmail) return;
   $('#email-code').hidden = true;
   $('#email-code').value = '';
@@ -967,6 +1052,7 @@ $('#in').addEventListener('keydown', e => {
   run(t).catch(err => say('err', 'Ошибка: ' + err.message)).finally(() => { busy = false; });
 });
 
+setupGoogleSignIn().catch(() => {});
 if (token) enter().catch(() => { token = ''; localStorage.removeItem('kc_token'); });
 </script>
 </body>

@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { MODELS } from '../../lib/models.mjs';
 import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PLANS, effective } from '../../lib/plans.mjs';
-import { verifyRegistration } from '../../lib/email-verification.mjs';
+import { reserveEmail, verifyRegistration } from '../../lib/email-verification.mjs';
+import { googleAuthConfig, verifiedGoogleAccount } from '../../lib/google-auth.mjs';
 import { dailyUsage } from '../../lib/quota.mjs';
 import { db, StorageConfigurationError } from '../../lib/store.mjs';
 
@@ -23,6 +24,106 @@ async function userOf(req) {
   return db().get(`s:${token}`);
 }
 
+async function startSession(email) {
+  const token = crypto.randomBytes(24).toString('hex');
+  await db().set(`s:${token}`, email);
+  return json(200, { token, email });
+}
+
+async function googleAuth(req) {
+  const config = googleAuthConfig();
+  if (!config) return json(503, { error: 'Вход через Google пока не подключён' });
+  const { idToken } = await req.json();
+  let account;
+  try {
+    account = await verifiedGoogleAccount(idToken, config);
+  } catch {
+    return json(503, { error: 'Не удалось проверить вход через Google. Попробуй ещё раз.' });
+  }
+  if (!account) return json(401, { error: 'Google не подтвердил вход' });
+
+  const { email, uid } = account;
+  let user = await loadUser(email);
+  if (!user) {
+    const created = await db().setJSON(`u:${email}`, {
+      googleUid: uid, plan: 0, per: 'm', until: 0, emailVerified: true,
+    }, { onlyIfNew: true });
+    if (created.modified) return startSession(email);
+    user = await loadUser(email);
+  }
+  if (user?.googleUid !== uid) {
+    return json(409, { error: 'Аккаунт с этой почтой уже есть. Войди обычным способом.' });
+  }
+  return startSession(email);
+}
+
+const workosEnabled = () => Boolean(process.env.WORKOS_API_KEY?.trim() && process.env.WORKOS_CLIENT_ID?.trim());
+
+async function workosAuth(req) {
+  if (!workosEnabled()) return json(503, { error: 'Вход по коду пока недоступен' });
+  const { email: raw, code } = await req.json();
+  const email = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(400, { error: 'Неверная почта' });
+  if (code !== undefined && (typeof code !== 'string' || !/^\d{6}$/.test(code))) {
+    return json(400, { error: 'Введи шесть цифр из письма' });
+  }
+
+  const store = db();
+  const id = 'workos-challenge:' + email;
+  const challenge = await store.getWithMetadata(id, { type: 'json' });
+  const match = challenge ? { onlyIfMatch: challenge.etag } : { onlyIfNew: true };
+  const now = Date.now();
+  const apiKey = process.env.WORKOS_API_KEY.trim();
+  const callWorkos = (path, body) => fetch('https://api.workos.com/user_management/' + path, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(10000),
+  }).catch(() => null);
+
+  if (code === undefined) {
+    if (challenge && now - challenge.data.sentAt < 60000) {
+      return json(429, { error: 'Подожди минуту перед повторной отправкой' });
+    }
+    if (!(await store.setJSON(id, { sentAt: now, attempts: 0 }, match)).modified || !await reserveEmail(store, now)) {
+      return json(429, { error: 'Лимит отправки кодов исчерпан. Попробуй позже.' });
+    }
+    const response = await callWorkos('magic_auth', { email });
+    if (!response?.ok) return json(503, { error: 'Не удалось отправить код. Попробуй чуть позже.' });
+    return json(200, { verificationRequired: true });
+  }
+
+  if (!challenge || now - challenge.data.sentAt >= 600000 || challenge.data.attempts >= 5) {
+    return json(400, { error: 'Код просрочен или исчерпаны попытки. Запроси новый код.' });
+  }
+  if (!(await store.setJSON(id, { ...challenge.data, attempts: challenge.data.attempts + 1 }, match)).modified) {
+    return json(409, { error: 'Попробуй подтвердить код ещё раз' });
+  }
+  const response = await callWorkos('authenticate', {
+    client_id: process.env.WORKOS_CLIENT_ID.trim(), client_secret: apiKey, email, code,
+    grant_type: 'urn:workos:oauth:grant-type:magic-auth:code',
+  });
+  if (!response || response.status >= 500) return json(503, { error: 'Не удалось проверить код. Попробуй ещё раз.' });
+  if (!response.ok) return json(400, { error: 'Код не подошёл. Проверь его или запроси новый.' });
+  const { user: verified } = await response.json();
+  if (verified?.email?.trim().toLowerCase() !== email || verified.email_verified !== true || !verified.id) {
+    return json(401, { error: 'Не удалось подтвердить почту' });
+  }
+
+  let user = await loadUser(email);
+  if (!user) {
+    const created = await store.setJSON(`u:${email}`, {
+      workosId: verified.id, emailVerified: true, plan: 0, per: 'm', until: 0,
+    }, { onlyIfNew: true });
+    if (created.modified) return startSession(email);
+    user = await loadUser(email);
+  }
+  if (user?.workosId !== verified.id) {
+    return json(409, { error: 'Аккаунт с этой почтой уже есть. Войди прежним способом.' });
+  }
+  return startSession(email);
+}
+
 async function auth(req) {
   const { action, email: raw, password, verificationCode } = await req.json();
   const email = String(raw || '').trim().toLowerCase();
@@ -42,11 +143,11 @@ async function auth(req) {
     if (!created.modified) return json(409, { error: 'Такой аккаунт уже есть. Нажми «Войти»' });
   } else {
     if (!user) return json(404, { error: 'Аккаунта нет. Сначала зарегистрируйся' });
+    if (!user.hash || !user.salt) return json(401, { error: user.workosId
+      ? 'Для этого аккаунта нажми «Получить код на почту»' : 'Для этого аккаунта нажми «Войти через Google»' });
     if (hashPw(pw, user.salt) !== user.hash) return json(401, { error: 'Неверный пароль' });
   }
-  const token = crypto.randomBytes(24).toString('hex');
-  await db().set(`s:${token}`, email);
-  return json(200, { token, email });
+  return startSession(email);
 }
 
 const ownerEmail = 'kirkoch12@gmail.com';
@@ -188,6 +289,13 @@ async function code(req) {
 export async function handleApi(req, path, startChat = startNetlifyChat) {
   try {
     if (path === '/api/owner/accounts' && req.method === 'POST') return await ownerAccounts(req);
+    if (path === '/api/auth/config' && req.method === 'GET') {
+      return json(200, { google: googleAuthConfig(), workos: workosEnabled(),
+        emailRegistration: Boolean(process.env.RESEND_API_KEY?.trim() && process.env.REGISTRATION_EMAIL_FROM?.trim()),
+      });
+    }
+    if (path === '/api/auth/workos' && req.method === 'POST') return await workosAuth(req);
+    if (path === '/api/auth/google' && req.method === 'POST') return await googleAuth(req);
     if (path === '/api/auth') return await auth(req);
     if (path === '/api/me') return await me(req);
     if (path === '/api/chat') return await chatStart(req, startChat);
