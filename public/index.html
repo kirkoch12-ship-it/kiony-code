@@ -74,7 +74,9 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .tbtn:hover{border-color:#d97757}
 .tbtn:disabled{opacity:.4}
 .model-description{display:block;margin-top:4px;color:#aaa;font-size:.9em;line-height:1.35}
-.model-free{display:inline-block;margin-left:8px;padding:1px 6px;border-radius:5px;background:#173a28;color:#8ce4aa;font-weight:bold}
+.model-free,.model-plus{display:inline-block;margin-left:8px;padding:1px 6px;border-radius:5px;font-weight:bold}
+.model-free{background:#173a28;color:#8ce4aa}
+.model-plus{background:#392c54;color:#ddc7ff}
 .tier-free{--tier-accent:#8ce4aa}
 .tier-low{--tier-accent:#f5d47d}
 .tier-medium{--tier-accent:#ffb477}
@@ -85,6 +87,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .row.plan-row{color:var(--tier-accent);display:flex;gap:8px}
 .plan-marker{color:#fff;flex:0 0 1em}
 #h4{color:#8ce4aa}
+#h5{color:#ddc7ff}
 .hintp{color:#8a8a8a;font-size:13px;margin-top:10px}
 </style>
 </head>
@@ -415,7 +418,7 @@ function openModels() {
       if (m.free) b.append(el('span', 'model-free', 'Free'));
       else b.append(m.cap ? `  —  лимит ${m.cap} в день` : '  —  недоступна на плане');
       if (m.vision) b.append(el('span', 'model-vision', 'Картинки'));
-      if (m.plus) b.append(el('span', 'model-description', 'Отдельная дневная квота'));
+      if (m.plus) b.append(el('span', 'model-plus', 'Квота моделей Плюс'));
       if (m.description) b.appendChild(el('span', 'model-description', m.description));
       b.disabled = !m.cap;
       b.onclick = () => { closeM(); selectModel(m); };
@@ -591,7 +594,7 @@ async function pollTask(id, want) {
 function separateUsageLine() {
   const { plusLimits: limits, plusUsage: usage } = st;
   if (!limits || !usage) return '';
-  return `Отдельная квота · запросы ${usage.r}/${limits.req} · токены ${usage.t}/${limits.tok} · $${usage.c.toFixed(4)}/${limits.bud} в день`;
+  return `Квота моделей Плюс · запросы ${usage.r}/${limits.req} · токены ${usage.t}/${limits.tok} · $${usage.c.toFixed(4)}/${limits.bud} в день`;
 }
 
 function freeUsageLine() {
