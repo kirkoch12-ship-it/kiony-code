@@ -85,7 +85,11 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .model-option + .model-option{margin-top:5px}
 .model-option:hover{border-left-color:var(--tier-accent)}
 .row.plan-row{color:var(--tier-accent);display:flex;gap:8px}
-.plan-details{min-width:0}
+.plan-details{min-width:0;flex:1}
+.plan-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;padding:7px 9px;margin-bottom:10px;border-left:3px solid var(--tier-accent);border-radius:5px;background:#2a2a2a}
+.plan-title strong{font-size:16px}
+.plan-price{color:#eee;font-weight:600}
+.model-accent{color:var(--tier-accent)}
 .plan-quota{margin-top:7px;font-size:12px;overflow-wrap:anywhere}
 .plan-marker{color:#fff;flex:0 0 1em}
 #h4,.msg.quota-free,.plan-quota.quota-free{color:#8ce4aa}
@@ -265,6 +269,7 @@ async function readAttachment(file) {
 
 function drawLine(m) {
   const d = el('div', 'msg ' + m.cls, m.img ? null : m.text);
+  if (m.modelName) d.append(el('span', 'model-accent tier-' + m.modelTier, m.modelName));
   if (m.cls === 'limit-warning') {
     const icon = el('span', 'limit-warning-icon', '⚠︎');
     icon.setAttribute('aria-hidden', 'true');
@@ -287,8 +292,8 @@ function drawLine(m) {
   $('#log').appendChild(d);
 }
 function draw() { $('#log').innerHTML = ''; LOG[view].forEach(drawLine); $('#log').scrollTop = 1e9; }
-const say = (cls, text, v = view, offer) => {
-  const line = { cls, text, offer };
+const say = (cls, text, v = view, offer, selectedModel) => {
+  const line = { cls, text, offer, modelName: selectedModel?.name, modelTier: selectedModel && modelTier(selectedModel) };
   LOG[v].push(line);
   if (v === view) { drawLine(line); $('#log').scrollTop = 1e9; }
 };
@@ -377,8 +382,9 @@ async function call(path, body) {
 function renderHead() {
   if (!st) return;
   const u = st.usage, l = st.limits;
-  const modelName = st.models.find(m => m.id === model)?.name || model;
-  $('#h1').textContent = `${st.planName} · ${modelName}`;
+  const selected = st.models.find(m => m.id === model);
+  const modelName = selected?.name || model;
+  $('#h1').replaceChildren(`${st.planName} · `, el('span', selected ? 'model-accent tier-' + modelTier(selected) : null, modelName));
   $('#h2').textContent = st.email;
   $('#h3').textContent = `Остальные модели · запросы ${u.r}/${l.req} · токены ${u.t}/${l.tok} · $${u.c.toFixed(4)}/${l.bud} в день`;
   $('#h4').hidden = !st.freeLimits;
@@ -413,10 +419,14 @@ function modal(title, build) {
   $('#mask').hidden = false;
 }
 
+function modelTier(m) {
+  return m.free ? 'free' : m.outputPrice < 0.2 ? 'low' : m.outputPrice < 1 ? 'medium' : 'high';
+}
+
 function openModels() {
   modal(`Модели · план ${st.planName}`, box => {
     st.models.forEach(m => {
-      const tier = m.free ? 'free' : m.outputPrice < 0.2 ? 'low' : m.outputPrice < 1 ? 'medium' : 'high';
+      const tier = modelTier(m);
       const b = el('button', 'tbtn model-option tier-' + tier, `${m.id === model ? '● ' : ''}${m.name}`);
       if (m.free) b.append(el('span', 'model-free', 'Free'));
       else b.append(m.cap ? `  —  лимит ${m.cap} в день` : '  —  недоступна на плане');
@@ -440,7 +450,9 @@ function openPlans() {
       marker.setAttribute('aria-hidden', 'true');
       if (active) row.setAttribute('aria-current', 'true');
       const details = el('div', 'plan-details');
-      details.append(el('strong', null, `${p.name} · $${p.m}/мес · $${p.w}/нед`));
+      const title = el('div', 'plan-title');
+      title.append(el('strong', null, p.name), el('span', 'plan-price', `$${p.m}/мес · $${p.w}/нед`));
+      details.append(title);
       for (const [key, label] of [['free', 'Модели Free'], ['plus', 'Модели Plus'], ['other', 'Остальные модели']]) {
         const quota = p.quotas?.[key];
         if (!quota) continue;
@@ -565,7 +577,7 @@ function selectModel(selected) {
   model = selected.id;
   try { localStorage.setItem('kc_model_' + st.email, model); } catch {}
   renderHead();
-  say('sys', 'Модель: ' + selected.name);
+  say('sys', 'Модель: ', view, undefined, selected);
   if (selected.reasoningLevels?.length) openReasoning(selected);
 }
 
