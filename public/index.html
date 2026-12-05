@@ -28,11 +28,17 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .crab .crab-eye,.crab .crab-leg{transform-box:fill-box}
 .crab .crab-eye{transform-origin:center}
 .crab .crab-leg{transform-origin:top center}
-.mascot.is-moving .crab{animation:mascot-bounce 850ms ease-in-out}
-.mascot.is-moving .crab-eye{animation:mascot-blink 850ms ease-in-out}
-.mascot.is-moving .crab-leg{animation:mascot-step 420ms ease-in-out 2}
+.mascot.is-moving .crab{animation:mascot-bounce 1250ms ease-in-out}
+.mascot.is-moving .crab-eye{animation:mascot-blink 1250ms ease-in-out}
+.mascot.is-moving .crab-leg{animation:mascot-step 410ms ease-in-out 3}
 .mascot.is-moving .crab-leg:nth-of-type(even){animation-direction:reverse}
-@keyframes mascot-bounce{0%,100%{transform:none}18%{transform:translateY(2px) scale(1.05,.91)}42%{transform:translateY(-8px) rotate(-5deg)}65%{transform:translateY(0) rotate(3deg)}82%{transform:translateY(-2px)}}
+@keyframes mascot-bounce{
+  0%,100%{transform:none}
+  15%{transform:translateY(2px) scale(1.05,.92)}
+  37%{transform:translate(var(--mascot-shift, 0px),var(--mascot-lift, -9px)) rotate(var(--mascot-tilt, 0deg))}
+  60%{transform:translateY(1px) rotate(calc(var(--mascot-tilt, 0deg) * -.4))}
+  78%{transform:translateY(-3px) rotate(calc(var(--mascot-tilt, 0deg) * .25))}
+}
 @keyframes mascot-blink{0%,34%,57%,100%{transform:scaleY(1)}45%{transform:scaleY(.08)}}
 @keyframes mascot-step{0%,100%{transform:none}35%{transform:rotate(17deg)}70%{transform:rotate(-17deg)}}
 @media (prefers-reduced-motion:reduce){
@@ -787,18 +793,39 @@ $('#login').onclick = () => auth('login');
 $('#reg').onclick = () => auth('register');
 $('#pw').addEventListener('keydown', e => { if (e.key === 'Enter') auth('login'); });
 const mascot = $('.mascot');
-function animateMascot() {
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches || mascot.classList.contains('is-moving')) return;
+const reduceMascotMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let lastMascotZone;
+
+function animateMascot(event, hover = false) {
+  if (reduceMascotMotion.matches || mascot.classList.contains('is-moving')) return;
+  const bounds = mascot.getBoundingClientRect();
+  const x = hover || event.detail ? (event.clientX - bounds.left) / bounds.width : .5;
+  const y = hover || event.detail ? (event.clientY - bounds.top) / bounds.height : .5;
+  const side = x < .33 ? -1 : x > .67 ? 1 : 0;
+  const height = y < .33 ? -13 : y > .67 ? -5 : -9;
+  const zone = side + ':' + height;
+  if (hover && zone === lastMascotZone) return;
+  lastMascotZone = zone;
+  mascot.style.setProperty('--mascot-shift', side * 5 + 'px');
+  mascot.style.setProperty('--mascot-tilt', side * 9 + 'deg');
+  mascot.style.setProperty('--mascot-lift', height + 'px');
   mascot.classList.add('is-moving');
 }
-mascot.addEventListener('pointerenter', event => {
-  if (event.pointerType === 'mouse') animateMascot();
-});
-mascot.addEventListener('click', animateMascot);
+
+const followMascotPointer = event => {
+  if (event.pointerType === 'mouse') animateMascot(event, true);
+};
+mascot.addEventListener('pointerenter', followMascotPointer);
+mascot.addEventListener('pointermove', followMascotPointer);
+mascot.addEventListener('pointerleave', () => { lastMascotZone = undefined; });
+mascot.addEventListener('click', event => animateMascot(event));
 mascot.addEventListener('animationend', event => {
   if (event.animationName === 'mascot-bounce') mascot.classList.remove('is-moving');
 });
-matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => mascot.classList.remove('is-moving'));
+reduceMascotMotion.addEventListener('change', () => {
+  mascot.classList.remove('is-moving');
+  lastMascotZone = undefined;
+});
 
 $('#attach').onclick = () => {
   if (!busy && !readingAttachment) $('#attachment-input').click();
