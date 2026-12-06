@@ -227,6 +227,9 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
   100%{opacity:0;transform:scale(1.06)}
 }
 @media(prefers-reduced-motion:reduce){.reasoning-burst{display:none}}
+.reply-charge{margin-top:6px;font-size:.85em;color:#adc9f9}
+.reply-charge.quota-free{color:#88e6ab}
+.reply-charge.quota-plus{color:#ddc7ff}
 </style>
 </head>
 <body>
@@ -507,6 +510,14 @@ function reasoningDetails(text) {
   return details;
 }
 
+function replyCharge(charge) {
+  const labels = { free: 'Модели Free', plus: 'Модели Plus', other: 'Остальные модели' };
+  const tokens = charge.tokens.toLocaleString('ru-RU');
+  const cost = charge.cost.toFixed(9).replace(/\.?0+$/, '');
+  return el('div', 'reply-charge quota-' + charge.pool,
+    `Расход за запрос · ${labels[charge.pool]} · запросы ${charge.requests} · токены ${tokens} · $${cost}`);
+}
+
 function drawLine(m) {
   const d = el('div', 'msg ' + m.cls, m.img ? null : m.text);
   if (m.reasoningLevel) {
@@ -542,6 +553,7 @@ function drawLine(m) {
     d.append(photo);
   }
   else if (m.attachmentName) d.append(el('div', 'model-description', '📎 ' + m.attachmentName));
+  if (m.charge) d.append(replyCharge(m.charge));
   $('#log').appendChild(d);
 }
 function draw() { $('#log').innerHTML = ''; logLines.forEach(drawLine); $('#log').scrollTop = 1e9; }
@@ -577,7 +589,7 @@ function openChat(x) {
   hist = x.msgs.slice(); curId = x.id;
   logLines = hist.map(h => h.img
     ? { cls: 'bot', img: h.img }
-    : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content, attachmentName: h.attachmentName, attachmentPhoto: h.attachmentPhoto, editName: h.editName, limit: h.limit, fileText: h.fileText, reasoningText: h.reasoningText });
+    : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content, attachmentName: h.attachmentName, attachmentPhoto: h.attachmentPhoto, editName: h.editName, limit: h.limit, fileText: h.fileText, reasoningText: h.reasoningText, charge: h.charge });
   draw();
   say('hint', `Открыт чат: ${x.title}`);
 }
@@ -1086,8 +1098,8 @@ async function run(text) {
     }
     if (stopReq || hist !== requestHistory) throw new Error('остановлено');
     if (res.status === 'error') {
-      if (res.reasoningText) {
-        const line = { cls: 'sys', text: '', reasoningText: res.reasoningText };
+      if (res.reasoningText || res.charge) {
+        const line = { cls: 'sys', text: '', reasoningText: res.reasoningText, charge: res.charge };
         logLines.push(line);
         drawLine(line);
       }
@@ -1108,10 +1120,10 @@ async function run(text) {
         fileText = previousText + suffix;
       }
     }
-    hist.push({ role: 'assistant', content: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText });
+    hist.push({ role: 'assistant', content: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge });
     saveChat();
     sp.remove();
-    const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText };
+    const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge };
     logLines.push(replyLine);
     drawLine(replyLine);
     $('#log').scrollTop = 1e9;

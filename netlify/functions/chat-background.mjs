@@ -146,6 +146,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
   const jobKey = `job:${jobId}`;
   if (!await claimJob(store, jobKey, email)) return;
   const put = result => store.setJSON(jobKey, { email, ...result });
+  let charge;
   try {
     const selected = typeof model === 'string' && Object.hasOwn(MODELS, model) ? MODELS[model] : undefined;
     if (!selected) throw new Error('Такой модели нет');
@@ -216,6 +217,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const rejected = (REJECTION_STATUSES.has(response.status) || imageRejected || unavailable) && noUsage;
     const settled = await settleQuota(store, keys.current, jobId, { ...usage, rejected });
     if (!settled) throw new Error('Не удалось подтвердить дневной расход');
+    charge = { pool: pool || 'other', requests: settled.requests, tokens: settled.tokens, cost: settled.cost };
     if (settled.exceeded) throw new Error('Провайдер превысил выделенный лимит. Ответ остановлен');
     if (unavailable || !response.ok || result?.error) {
       if (/at capacity|overloaded/i.test(String(providerError)) || response.status === 503) {
@@ -235,13 +237,13 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const reasoningText = typeof explanation === 'string' ? explanation.trim() : undefined;
     const unfinishedFence = limit && typeof reply === 'string' && /^[`~]{1,2}$|^(?:`{3,}|~{3,})[\w.+-]*(?:[ \t]+[^\r\n]+)?$/.test(reply.trim());
     if (typeof reply !== 'string' || !reply.trim() || unfinishedFence) {
-      await put({ status: 'error', reasoningText, error: limit
+      await put({ status: 'error', reasoningText, charge, error: limit
         ? 'Лимит генерации закончился до содержательного ответа. Расход учтён. Попробуй запросить небольшой первый шаг или снизить уровень рассуждений, если он доступен.'
         : 'Модель не вернула текст ответа' });
       return;
     }
-    await put({ status: 'done', reply, limit, reasoningText });
+    await put({ status: 'done', reply, limit, reasoningText, charge });
   } catch (error) {
-    await put({ status: 'error', error: error.message });
+    await put({ status: 'error', error: error.message, charge });
   }
 }
