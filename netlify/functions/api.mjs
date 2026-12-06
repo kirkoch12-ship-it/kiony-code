@@ -214,6 +214,7 @@ async function me(req) {
     planName: p.name,
     ownerPanel: email === ownerEmail,
     savedChats: p.savedChats,
+    pinnedChats: p.pinnedChats,
     per,
     until,
     limits: { req: p.req, tok: p.tok, bud: p.bud[per], inTok: p.inTok, maxTok: p.maxTok },
@@ -229,7 +230,7 @@ async function me(req) {
       cap: m.caps?.[plan] ?? (m.free ? freeLimits.req : 0),
     })),
     plans: PLANS.map((x, i) => ({
-      name: x.name, savedChats: x.savedChats, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m,
+      name: x.name, savedChats: x.savedChats, pinnedChats: x.pinnedChats, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m,
       quotas: {
         free: FREE_MODEL_LIMITS[i],
         plus: PLUS_MODEL_LIMITS[i],
@@ -302,7 +303,7 @@ async function history(req) {
     return json(400, { error: 'Некорректная операция с историей.' });
   }
   const { plan } = effective(await loadUser(email));
-  const { status, body } = await chatHistory(db(), email, PLANS[plan].savedChats, operation);
+  const { status, body } = await chatHistory(db(), email, PLANS[plan], operation);
   return json(status, body);
 }
 

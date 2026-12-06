@@ -329,6 +329,48 @@ await test('Cloud history is opt-in and isolated by account, with conflict-safe 
   assert.deepEqual((await api('history', { token })).body.chats, []);
 });
 
+await test('Chat pins use the current plan, preserve chat content, and enforce concurrent limits', async () => {
+  const userKey = `u:${otherEmail}`;
+  const store = db();
+  const original = await store.get(userKey, { type: 'json' });
+  const callHistory = body => api('history', { token: otherToken, body });
+  const pin = (id, pinned) => callHistory({ action: 'pin', id, pinned });
+  const archived = id => ({ id, t: id, title: `Чат ${id}`, msgs: [{ role: 'user', content: 'Сохранённое сообщение' }] });
+  try {
+    await store.setJSON(userKey, { ...original, plan: 0, until: 0 });
+    const { body: me } = await api('me', { token: otherToken });
+    assert.equal(me.pinnedChats, 1);
+    assert.deepEqual(me.plans.map(plan => plan.pinnedChats), [1, 3, 8, 20]);
+    await callHistory({ action: 'enable' });
+    const first = (await callHistory({ action: 'save', chat: archived(1001) })).body.chat;
+    await callHistory({ action: 'save', chat: archived(1002) });
+    const [a, b] = await Promise.all([pin(1001, true), pin(1002, true)]);
+    assert.deepEqual([a.status, b.status].sort(), [200, 409]);
+    const activeId = a.status === 200 ? 1001 : 1002;
+    assert.equal((await pin(activeId, true)).status, 200);
+    const unpinnedImport = (await callHistory({ action: 'save', chat: archived(1003), pinned: true })).body.chat;
+    assert.equal(unpinnedImport.pinnedAt, undefined);
+    assert.equal((await pin(activeId, false)).body.chat.pinnedAt, undefined);
+    const pinnedFirst = (await pin(1001, true)).body.chat;
+    assert.equal(pinnedFirst.revision, first.revision);
+    const edited = (await callHistory({ action: 'save', chat: { ...archived(1001), title: 'Новое название' }, revision: first.revision })).body.chat;
+    assert.equal(edited.pinnedAt, pinnedFirst.pinnedAt);
+    assert.equal(edited.title, 'Новое название');
+
+    await store.setJSON(userKey, { ...original, plan: 1, per: 'm', until: Date.now() + 864e5 });
+    assert.equal((await pin(1002, true)).status, 200);
+    assert.equal((await pin(1003, true)).status, 200);
+    assert.equal((await callHistory()).body.chats.filter(chat => chat.pinnedAt).length, 3);
+    await store.setJSON(userKey, { ...original, plan: 0, until: 0 });
+    const { chats } = (await callHistory()).body;
+    assert.equal(chats.filter(chat => chat.pinnedAt).length, 1);
+    assert.equal(chats.length, 3);
+    assert.equal((await pin(chats.find(chat => !chat.pinnedAt).id, true)).status, 409);
+  } finally {
+    await store.setJSON(userKey, original);
+  }
+});
+
 const event = value => Buffer.from(`data: ${typeof value === 'string' ? value : JSON.stringify(value)}\r\n\r\n`);
 const chunk = delta => ({ model: 'recursive/flint-v1.1', choices: [{ index: 0, delta }] });
 

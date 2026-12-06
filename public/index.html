@@ -113,6 +113,12 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .copy-reply[data-feedback="!"] .copy-reply-feedback::before{content:"!";display:block;font-size:15px;line-height:17px}
 @media (prefers-reduced-motion:reduce){.copy-reply-icon,.copy-reply-feedback{transition:none}}
 .msg.sys{color:#8a8a8a}
+.chat-history-row{display:flex;align-items:stretch;gap:6px;margin:6px 0}
+.chat-history-row button{min-height:44px}
+.chat-history-open{flex:1;min-width:0;text-align:left;overflow-wrap:anywhere}
+.chat-history-pin{flex:none}
+.chat-history-pin[aria-pressed="true"]{color:#f5d47d;border-color:#8b7441}
+.chat-history-count{color:#aaa;font-size:13px}
 .msg.err{color:#f87171}
 .msg.hint{color:#e0a458;font-size:13px}
 #stopLine{display:block;padding:4px 0;background:transparent;text-align:left}
@@ -526,6 +532,7 @@ function replyCharge(charge) {
 
 function drawLine(m, shownReasoning) {
   const d = el('div', 'msg ' + m.cls, m.img ? null : m.text);
+  if (m.cls === 'history') renderChatHistory(d);
   if (m.reasoningLevel) {
     const label = el('span', reasoningClass(m.reasoningLevel), reasoningLabels[m.reasoningLevel]);
     if (m.reasoningLevel === 'max') label.classList.add('reasoning-flash');
@@ -582,6 +589,13 @@ const cachedChats = new Map();
 let cloudHistoryEnabled = false;
 let historyQueue = Promise.resolve();
 
+function orderChats(chats) {
+  const limit = st.pinnedChats ?? 1;
+  const pinned = chats.filter(chat => chat.pinnedAt).sort((a, b) => b.pinnedAt - a.pinnedAt || b.t - a.t);
+  const rest = [...chats.filter(chat => !chat.pinnedAt), ...pinned.slice(limit).map(chat => ({ ...chat, pinnedAt: undefined }))];
+  return [...pinned.slice(0, limit), ...rest.sort((a, b) => b.t - a.t)];
+}
+
 function loadChats() {
   if (!st) return [];
   if (!cachedChats.has(st.email)) {
@@ -589,11 +603,11 @@ function loadChats() {
     try { chats = JSON.parse(localStorage.getItem('kc_chats_' + st.email) || '[]'); } catch {}
     cachedChats.set(st.email, Array.isArray(chats) ? chats : []);
   }
-  return cachedChats.get(st.email);
+  return orderChats(cachedChats.get(st.email));
 }
 
 function cacheChats(chats) {
-  const ordered = chats.slice().sort((a, b) => b.t - a.t);
+  const ordered = orderChats(chats);
   cachedChats.set(st.email, ordered);
   try {
     localStorage.setItem('kc_chats_' + st.email, JSON.stringify(ordered));
@@ -615,14 +629,15 @@ function cacheChat(chat, previousId = chat.id) {
 
 async function uploadChat(chat) {
   const upload = item => call('/history', {
-    action: 'save', revision: item.revision, chat: { id: item.id, title: item.title, msgs: item.msgs, t: item.t },
+    action: 'save', revision: item.revision, pinned: !item.revision && Boolean(item.pinnedAt),
+    chat: { id: item.id, title: item.title, msgs: item.msgs, t: item.t },
   });
   let result;
   try {
     result = await upload(chat);
   } catch (error) {
     if (!error.conflict) throw error;
-    const copy = { ...chat, id: crypto.randomUUID(), revision: undefined, dirty: true };
+    const copy = { ...chat, id: crypto.randomUUID(), revision: undefined, pinnedAt: undefined, dirty: true };
     if (curId === chat.id) { curId = copy.id; curRevision = undefined; }
     cacheChat(copy, chat.id);
     say('hint', 'Чат изменился на другом устройстве. Твои изменения сохранены отдельной копией.');
@@ -630,6 +645,9 @@ async function uploadChat(chat) {
   }
   if (curId === result.chat.id) curRevision = result.chat.revision;
   cacheChat(result.chat);
+  if (!chat.revision && chat.pinnedAt && !result.chat.pinnedAt) {
+    say('hint', 'Чат синхронизирован. В облачной истории достигнут лимит закреплений.');
+  }
 }
 
 function syncHistory({ enable = false, upload = false } = {}) {
@@ -639,7 +657,10 @@ function syncHistory({ enable = false, upload = false } = {}) {
     if (!remote.enabled) return;
     const pending = loadChats().filter(chat => !chat.revision || chat.dirty);
     const joined = new Map(remote.chats.map(chat => [chat.id, chat]));
-    for (const chat of pending) joined.set(chat.id, chat);
+    for (const chat of pending) {
+      const synced = joined.get(chat.id);
+      joined.set(chat.id, chat.revision && synced ? { ...chat, pinnedAt: synced.pinnedAt } : chat);
+    }
     cacheChats([...joined.values()]);
     if (!upload) return;
     let uploadError;
@@ -661,7 +682,8 @@ function saveChat() {
     const previous = saved.find(item => item.id === id);
     const limit = st.savedChats ?? (st.planName === 'Free' ? 3 : 100);
     if (saved.length > limit && !previous && !cloudHistoryEnabled) return;
-    const next = [chat, ...saved.filter(item => item.id !== id)];
+    chat.pinnedAt = previous?.pinnedAt;
+    const next = orderChats([chat, ...saved.filter(item => item.id !== id)]);
     const persisted = cacheChats(cloudHistoryEnabled ? next : next.slice(0, Math.max(limit, saved.length)));
     if (cloudHistoryEnabled) {
       try { await uploadChat(chat); } catch (error) {
@@ -669,6 +691,72 @@ function saveChat() {
       }
     } else if (!persisted) say('hint', 'В браузере не хватило места для сохранения чата.');
   });
+}
+
+function setChatPinned(id, pinned) {
+  return queueHistory(async () => {
+    const chats = loadChats();
+    const chat = chats.find(item => item.id === id);
+    if (!chat) throw new Error('Чат не найден.');
+    if (Boolean(chat.pinnedAt) === pinned) return;
+    const limit = st.pinnedChats ?? 1;
+    if (pinned && chats.filter(item => item.pinnedAt).length >= limit) {
+      throw new Error(`На твоём тарифе можно закрепить до ${limit} чатов.`);
+    }
+    let pinnedAt = pinned ? Date.now() : undefined;
+    if (chat.revision) {
+      const { chat: changed } = await call('/history', { action: 'pin', id, pinned });
+      pinnedAt = changed.pinnedAt;
+    }
+    const updated = { ...chat, pinnedAt };
+    const persisted = cacheChat(updated);
+    if (chat.revision) return;
+    const localNotice = persisted ? 'Закрепление доступно в этом браузере.' : 'Закрепление доступно до перезагрузки страницы.';
+    if (cloudHistoryEnabled) {
+      try { await uploadChat(updated); } catch (error) { return `${error.message} ${localNotice}`; }
+    } else if (!persisted) return localNotice;
+  });
+}
+
+function renderChatHistory(container, focusedId, message) {
+  const chats = loadChats();
+  const count = chats.filter(chat => chat.pinnedAt).length;
+  const status = el('div', 'msg hint', message);
+  status.setAttribute('role', 'status');
+  status.hidden = !message;
+  container.replaceChildren(el('div', 'chat-history-count', `Закреплено ${count} из ${st.pinnedChats ?? 1}`));
+  if (!chats.length) container.append(el('div', 'msg sys', 'Сохранённых чатов пока нет.'));
+  chats.forEach((chat, index) => {
+    const row = el('div', 'chat-history-row');
+    const date = new Date(chat.t).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    const open = el('button', 'g chat-history-open', `${index}. ${chat.title} · ${date}`);
+    open.type = 'button';
+    open.onclick = () => {
+      const current = loadChats().find(item => item.id === chat.id);
+      if (current) openChat(current);
+      else renderChatHistory(container);
+    };
+    const pinned = Boolean(chat.pinnedAt);
+    const toggle = el('button', 'g chat-history-pin', pinned ? 'Открепить' : 'Закрепить');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-pressed', String(pinned));
+    toggle.onclick = async () => {
+      toggle.disabled = true;
+      try {
+        const notice = await setChatPinned(chat.id, !pinned);
+        renderChatHistory(container, chat.id, notice);
+      } catch (error) {
+        status.textContent = error.message;
+        status.hidden = false;
+        toggle.disabled = false;
+      }
+    };
+    row.append(open, toggle);
+    container.append(row);
+    if (chat.id === focusedId) toggle.focus({ preventScroll: true });
+  });
+  container.append(status);
+  if (chats.length) container.append(el('div', 'msg hint', 'Открыть: /open НОМЕР · Новый чат: /new'));
 }
 
 function removeChat(id, revision) {
@@ -809,6 +897,9 @@ function openPlans() {
       details.append(title);
       if (Number.isInteger(p.savedChats)) {
         details.append(el('div', 'plan-quota', `Сохранённые чаты · до ${p.savedChats} в этом браузере`));
+      }
+      if (Number.isInteger(p.pinnedChats)) {
+        details.append(el('div', 'plan-quota', `Закреплённые чаты · до ${p.pinnedChats}`));
       }
       for (const [key, label] of [['free', 'Модели Free'], ['plus', 'Модели Plus'], ['other', 'Остальные модели']]) {
         const quota = p.quotas?.[key];
@@ -1144,11 +1235,8 @@ async function command(line) {
     return enter();
   }
   if (c === '/history') {
-    try { await syncHistory(); } catch { say('hint', 'Облачная история недоступна. Показаны чаты из этого браузера.'); }
-    const list = loadChats();
-    if (!list.length) return say('sys', 'Сохранённых чатов пока нет.');
-    list.forEach((x, i) => say('sys', `${i}. ${x.title} · ${new Date(x.t).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`));
-    return say('hint', 'Открыть: /open НОМЕР · Новый чат: /new');
+    try { await Promise.all([refresh(), syncHistory()]); } catch { say('hint', 'Облачная история недоступна. Показаны чаты из этого браузера.'); }
+    return say('history');
   }
   if (c === '/open') {
     const x = loadChats()[Number(arg)];
