@@ -243,7 +243,7 @@ await test('Kilo uses an independent Pro quota and allows only verified free end
   const { body: before } = await api('me', { token });
   assert.deepEqual(before.proUsage, { r: 0, t: 0 });
   assert.equal(before.proLimits.req, 17);
-  assert.deepEqual(before.plans.map(plan => plan.quotas.pro.req), [17, 34, 66, 110]);
+  assert.deepEqual(before.plans.map(plan => plan.quotas.pro.req), [17, 34, 66, 100]);
   assert.deepEqual(before.models.filter(model => model.pro && model.cap).map(model => [model.id, model.cap]), [
     ['ernie-5.5-flash-preview', 17], ['particle-1', 17],
   ]);
@@ -515,6 +515,9 @@ await test('The allowance grows by plan across all four pools within the existin
     const { body: profile } = await api('me', { token: session });
     assert.equal(profile.reasoningAllowance, allowance);
     assert.deepEqual(profile.plans.map(p => p.reasoningAllowance), allowances);
+    assert.deepEqual([profile.freeLimits.req, profile.plusLimits.req, profile.proLimits.req, profile.limits.req], [
+      [40, 35, 17, 20], [80, 50, 34, 60], [150, 80, 66, 120], [280, 120, 100, 230],
+    ][plan]);
     assert.deepEqual([profile.freeLimits.tok, profile.plusLimits.tok, profile.proLimits.tok, profile.limits.tok], [
       [80000, 45000, 45000, 20000], [200000, 110000, 100000, 100000],
       [400000, 220000, 200000, 200000], [750000, 380000, 390000, 500000],
