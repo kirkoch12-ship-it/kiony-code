@@ -78,11 +78,18 @@ function prepareMessages(messages, inputLimit, historyAsTranscript) {
   if (latest?.continuation === true && previous?.role === 'assistant') {
     const goal = recent.slice(0, -2).findLast(m => m?.role === 'user' && !m.continuation);
     const request = current.content;
-    const instruction = '\nПродолжи с последнего символа. Верни только продолжение, без повторов и нового открывающего блока кода. Если блок уже открыт, закрой его после завершения.\nКонец прошлого ответа:\n';
+    const instruction = '\nПродолжи с последнего символа. Верни только продолжение, без повторов и нового открывающего блока кода. Если блок уже открыт, закрой его после завершения.\nПрошлый ответ:\n';
     const prefix = `Запрос: ${request}\nИсходная задача: ${String(goal?.content ?? '').slice(0, Math.floor(maxChars / 5))}${instruction}`;
     if (prefix.length < contextLimit) {
-      const tail = String(previous.content ?? '').slice(-(contextLimit - prefix.length));
-      return [{ role: 'user', content: prefix + tail }];
+      const content = String(previous.content ?? '');
+      const available = contextLimit - prefix.length;
+      const omitted = '\n[Середина прошлого ответа опущена]\n';
+      if (content.length > available && available > omitted.length) {
+        const head = Math.floor((available - omitted.length) / 5);
+        const tail = available - head - omitted.length;
+        return [{ role: 'user', content: prefix + content.slice(0, head) + omitted + content.slice(-tail) }];
+      }
+      return [{ role: 'user', content: prefix + content.slice(-available) }];
     }
   }
   const history = [];
@@ -385,7 +392,8 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const visibleTokens = reasoningTokens <= usage.outputTokens ? usage.outputTokens - reasoningTokens : undefined;
     if (priorUsage && firstReasoningTokens > 0 && firstReasoningTokens <= priorUsage.outputTokens) charge.reasoningTokens = firstReasoningTokens;
     else if (visibleTokens !== undefined && reasoningTokens > 0) charge.reasoningTokens = reasoningTokens;
-    const reply = typeof content === 'string' ? limitReplyText(content, replyLimit, visibleTokens) : undefined;
+    const replyTokens = visibleTokens ?? (usage.outputTokens <= replyLimit ? usage.outputTokens : undefined);
+    const reply = typeof content === 'string' ? limitReplyText(content, replyLimit, replyTokens) : undefined;
     const lengthLimited = isLengthLimited(choice?.finish_reason);
     const limit = reply !== content && typeof content === 'string' ? 'reply'
       : lengthLimited ? (priorUsage ? 'response' : reservation.limit) : undefined;

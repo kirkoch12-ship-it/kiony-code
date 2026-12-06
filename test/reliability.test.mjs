@@ -10,6 +10,7 @@ const writes = [];
 let version = 0;
 let providerMode = 'reply';
 let providerPayload;
+let gatewayCompletion;
 const coarenaRequests = [];
 let geminiLengthLimited = false;
 const cometRequests = [];
@@ -208,6 +209,7 @@ globalThis.fetch = async (input, options = {}) => {
       });
     }
     if (providerMode === 'rate-limit') return Response.json({ error: { message: 'busy' } }, { status: 429 });
+    if (gatewayCompletion) return Response.json(gatewayCompletion);
     return Response.json({ usage: { prompt_tokens: 21, completion_tokens: 9, total_tokens: 30 }, choices: [{ message: { content: 'Готово', reasoning_content: 'Проверка' }, finish_reason: 'stop' }] });
   }
   throw new Error('Unexpected external request ' + url.hostname);
@@ -525,7 +527,7 @@ await test('A paid two-phase answer stays within one request and accounts for bo
     await background.at(-1);
     const { body: job } = await api('job?id=' + response.body.jobId, { token: session });
     assert.equal(providerCalls - before, 2);
-    assert.equal(providerPayload.max_tokens, 3072);
+    assert.equal(providerPayload.max_tokens, 4096);
     assert.deepEqual(providerPayload.reasoning, { effort: 'none' });
     assert.equal(job.status, 'done');
     assert.equal(job.reply, 'Готово');
@@ -568,6 +570,7 @@ await test('The allowance grows by plan across all four pools within the existin
     assert.deepEqual([profile.plusLimits.inTok, profile.plusLimits.maxTok, profile.plusLimits.bud], [
       [1000, 6144, 0.016], [2500, 8192, 0.04], [5000, 9728, 0.09], [10000, 10240, 0.2],
     ][plan]);
+    assert.equal(profile.limits.maxTok, [4096, 6144, 9216, 10240][plan]);
     assert.deepEqual(profile.plans.map(p => p.quotas.plus.bud), [0.016, 0.04, 0.09, 0.2].map(bud => ({ m: bud, w: bud })));
     assert.deepEqual(profile.plans.map(p => p.quotas.other.bud), [0.008, 0.02, 0.04, 0.1].map(bud => ({ m: bud, w: bud })));
     if (plan > 0) {
@@ -598,6 +601,48 @@ await test('The allowance grows by plan across all four pools within the existin
   assert.equal(providerPayload.max_tokens, 49);
   assert.equal(last.charge.cost, 0.000000879);
   assert.equal((await api('me', { token: session })).body.usage.c, 0.007997879);
+});
+
+await test('Ultra models on Free keep longer paid replies and receive both ends of a long code continuation', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const session = await createSession(db(), 'long-code@example.test');
+  const ask = async messages => {
+    const response = await api('chat', { token: session, body: { model: 'qwen3.7-flash', messages } });
+    assert.equal(response.status, 200);
+    await background.at(-1);
+    return (await api('job?id=' + response.body.jobId, { token: session })).body;
+  };
+  const first = { role: 'user', content: 'Сделай игру' };
+  const complete = '```html game.html\n<!doctype html><html><script>\n' + 'const pixel = 1;\n'.repeat(800) + '</script></html>\n```';
+  try {
+    gatewayCompletion = {
+      usage: { prompt_tokens: 1886, completion_tokens: 3601, total_tokens: 5487, completion_tokens_details: { reasoning_tokens: 123 } },
+      choices: [{ message: { content: complete, reasoning_content: 'План' }, finish_reason: 'stop' }],
+    };
+    const long = await ask([first]);
+    assert.equal(long.status, 'done');
+    assert.equal(long.reply, complete);
+    assert.equal(long.limit, undefined);
+    assert.equal(long.charge.tokens, 5487);
+    assert.equal(long.charge.reasoningTokens, 123);
+
+    const resumed = '<html>' + ' '.repeat(17_000) + '</html>\n```';
+    gatewayCompletion = {
+      usage: { prompt_tokens: 1100, completion_tokens: 4000, total_tokens: 5100 },
+      choices: [{ message: { content: resumed }, finish_reason: 'stop' }],
+    };
+    const truncated = '```html game.html\n' + 'a'.repeat(6000) + '\nПоследний фрагмент';
+    const continuation = await ask([first, { role: 'assistant', content: truncated }, { role: 'user', content: 'Продолжи', continuation: true }]);
+    assert.equal(continuation.status, 'done');
+    assert.equal(continuation.reply, resumed);
+    assert.equal(continuation.limit, undefined);
+    const context = providerPayload.messages[0].content;
+    assert.ok(context.includes('```html game.html'));
+    assert.ok(context.includes('Середина прошлого ответа опущена'));
+    assert.ok(context.endsWith('Последний фрагмент'));
+  } finally {
+    gatewayCompletion = undefined;
+  }
 });
 
 await test('Weekly paid pools enforce the same daily budgets as monthly subscriptions', async () => {

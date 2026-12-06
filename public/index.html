@@ -409,10 +409,31 @@ function replyCodeBlocks(text, limit) {
     const unfinished = rest.match(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n([\s\S]+)/m);
     if (unfinished?.[3].trim()) {
       unfinished.index += text.length - rest.length;
+      unfinished.partial = true;
       blocks.push(unfinished);
     }
   }
   return blocks;
+}
+
+function continuedCode(previous, reply, limit) {
+  const text = previous.fileText || previous.content;
+  const open = replyCodeBlocks(text, true).at(-1);
+  if (!open?.partial) return;
+  const fence = open[1];
+  const trimmed = reply.trimStart();
+  const wrapper = replyCodeBlocks(trimmed, true)[0];
+  // A continuation can arrive inside a fresh Markdown fence.
+  const wrapped = wrapper?.index === 0 && (wrapper[2].trim() || !wrapper.partial);
+  const suffix = wrapped
+    ? wrapper[3] + (wrapper.partial ? '' : fence + trimmed.slice(wrapper[0].length))
+    : reply;
+  const combined = text + suffix;
+  const html = /^html(?:\s|$)/i.test(open[2].trim()) || /\.html?$/i.test(previous.editName || '');
+  if (!limit && html && /<\/html>\s*$/i.test(combined) && replyCodeBlocks(combined, true).at(-1)?.partial) {
+    return combined.trimEnd() + '\n' + fence;
+  }
+  return combined;
 }
 
 function appendReplyProse(container, text) {
@@ -451,10 +472,11 @@ function renderReplyCode(container, message) {
 
 function addReplyDownloads(container, message) {
   const text = message.fileText || message.text;
-  const blocks = replyCodeBlocks(text, message.limit);
+  const blocks = replyCodeBlocks(text, message.limit || message.fileText);
   if (message.editName && blocks.length !== 1) return;
   let count = 0;
-  for (const [, , info, content] of blocks) {
+  for (const block of blocks) {
+    const [, , info, content] = block;
     const [language = '', filename] = info.trim().split(/\s+/);
     const surroundingText = text.slice(count ? blocks[count - 1].index + blocks[count - 1][0].length : 0, blocks[count].index);
     const mentioned = Array.from(surroundingText.matchAll(/`([\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,170}\.[a-z\d]{1,16})`/giu)).at(-1)?.[1];
@@ -466,8 +488,8 @@ function addReplyDownloads(container, message) {
     const slug = title?.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 80);
     const name = message.editName || (explicitName && explicitName.toLowerCase() !== 'index.html' ? explicitName : '')
       || (slug ? slug + '.html' : explicitName || `code-${count}.${extension || 'txt'}`);
-    const downloadName = message.limit ? (name.includes('.') ? name.replace(/\.([^.]+)$/, '.partial.$1') : name + '.partial') : name;
-    const button = el('button', 'g reply-download', '↓ ' + downloadName + (message.limit ? ' · неполный файл' : ''));
+    const downloadName = block.partial ? (name.includes('.') ? name.replace(/\.([^.]+)$/, '.partial.$1') : name + '.partial') : name;
+    const button = el('button', 'g reply-download', '↓ ' + downloadName + (block.partial ? ' · неполный файл' : ''));
     button.type = 'button';
     button.onclick = () => {
       const url = URL.createObjectURL(new Blob([content], { type: 'application/octet-stream' }));
@@ -1467,7 +1489,13 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
   activeRun = currentRun;
   try {
     const level = reasoning ?? preferredReasoning(selected);
-    const { jobId, waitMs } = await call('/chat', { model: selected.id, messages: hist.slice(-16).map(({ role, content, continuation, fileText }, index, turns) => ({ role, content: index === turns.length - 1 ? content : (fileText || content).slice(0, 120000), continuation })), attachment: attachment ?? undefined, reasoning: level === 'auto' ? undefined : level });
+    const messages = hist.slice(-16).map(({ role, content, continuation: isContinuation, fileText }, index, turns) => {
+      if (index === turns.length - 1) return { role, content, continuation: isContinuation };
+      const full = fileText || content;
+      const excerpt = continuation && index === turns.length - 2 ? full.slice(-120000) : full.slice(0, 120000);
+      return { role, content: excerpt, continuation: isContinuation };
+    });
+    const { jobId, waitMs } = await call('/chat', { model: selected.id, messages, attachment: attachment ?? undefined, reasoning: level === 'auto' ? undefined : level });
     const query = '?id=' + encodeURIComponent(jobId);
     const deadline = Date.now() + (waitMs || 315000);
     let res;
@@ -1529,20 +1557,8 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
       });
     }
     const editName = attachment?.type === 'text' ? attachment.name : continuation ? previousReply.editName : undefined;
-    let fileText;
-    if (continuation && previousReply.limit) {
-      const previousText = previousReply.fileText || previousReply.content;
-      const fences = previousText.match(/^ {0,3}(?:`{3,}|~{3,}).*$/gm) || [];
-      if (fences.length % 2 === 1) {
-        const opening = fences.at(-1).match(/^ {0,3}(`{3,}|~{3,})/)[1];
-        // Models sometimes repeat the Markdown opening fence when resuming.
-        const lines = res.reply.split(/\r?\n/);
-        const first = lines[0].trim();
-        const restart = first.startsWith(opening) && first.length > opening.length;
-        const suffix = restart ? res.reply.slice(res.reply.indexOf('\n') + 1) : res.reply;
-        fileText = previousText + suffix;
-      }
-    }
+    const fileText = continuation && (previousReply.limit || previousReply.fileText)
+      ? continuedCode(previousReply, res.reply, res.limit) : undefined;
     if (!currentRun.cancelRequested) await preview.complete(res);
     if (hist !== requestHistory) return;
     if (preview.details() && currentRun.cancelRequested) preview.details().open = false;
