@@ -161,9 +161,11 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .tbtn:hover{border-color:#d97757}
 .tbtn:disabled{opacity:.4}
 .model-description{display:block;margin-top:4px;color:#aaa;font-size:.9em;line-height:1.35}
-.model-free,.model-plus{display:inline-block;margin-left:8px;padding:1px 6px;border-radius:5px;font-weight:bold}
-.model-free{background:#173a28;color:#8ce4aa}
-.model-plus{display:table;margin:4px 0 0;background:#392c54;color:#ddc7ff}
+.model-free,.model-quota{padding:1px 6px;border-radius:5px;font-weight:bold}
+.model-free{display:inline-block;margin-left:8px;background:#173a28;color:#8ce4aa}
+.model-quota{display:table;margin:4px 0 0}
+.model-quota.quota-plus{background:#392c54}
+.model-quota.quota-pro{background:#3b3023}
 .model-group + .model-group{margin-top:14px}
 .model-group h4{margin:0 0 7px;font-size:17px;font-weight:700}
 .tier-free{--tier-accent:#8ce4aa}
@@ -183,8 +185,8 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .plan-quota{margin-top:7px;font-size:12px;overflow-wrap:anywhere}
 .plan-marker{color:#fff;flex:0 0 1em}
 #h4,.msg.quota-free,.plan-quota.quota-free,.model-group h4.quota-free{color:#8ce4aa}
-#h5,.msg.quota-plus,.plan-quota.quota-plus,.model-group h4.quota-plus{color:#ddc7ff}
-#h6,.msg.quota-pro,.plan-quota.quota-pro,.model-group h4.quota-pro,.reply-charge.quota-pro{color:#f3c986}
+#h5,.msg.quota-plus,.plan-quota.quota-plus,.model-group h4.quota-plus,.model-quota.quota-plus{color:#ddc7ff}
+#h6,.msg.quota-pro,.plan-quota.quota-pro,.model-group h4.quota-pro,.reply-charge.quota-pro,.model-quota.quota-pro{color:#f3c986}
 #h3,.msg.quota-other,.plan-quota.quota-other,.model-group h4.quota-other{color:#adc9f9}
 .hintp{color:#8a8a8a;font-size:13px;margin-top:10px}
 .reply-reasoning{margin:0 0 10px;padding:8px 10px;border:1px solid #56446b;border-radius:8px;background:#262031;color:#dfc9f5;font: .94em/1.55 system-ui,sans-serif}
@@ -874,7 +876,9 @@ function openModels() {
         else if (!m.cap) button.append('  —  недоступна на плане');
         else if (!m.pro) button.append(`  —  лимит ${m.cap} в день`);
         if (m.vision) button.append(el('span', 'model-vision', 'Картинки'));
-        if (m.plus) button.append(el('span', 'model-plus', 'Квота моделей Plus'));
+        if (quota === 'plus' || quota === 'pro') {
+          button.append(el('span', 'model-quota quota-' + quota, `Квота моделей ${quota === 'pro' ? 'Pro' : 'Plus'}`));
+        }
         if (m.description) button.append(el('span', 'model-description', m.description));
         button.disabled = !m.cap;
         button.onclick = () => { closeM(); selectModel(m); };
