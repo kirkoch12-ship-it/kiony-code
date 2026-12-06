@@ -5,6 +5,7 @@ import { db } from '../../lib/store.mjs';
 import { sessionEmail, validToken } from '../../lib/sessions.mjs';
 import { chatRuntimeMs, claimChatJob, fetchForChatJob, finishChatJob, markChatDispatched } from '../../lib/chat-jobs.mjs';
 import { limitReplyText } from '../../lib/provider-stream.mjs';
+import { anthropicBody } from '../../lib/anthropic-messages.mjs';
 
 const PROVIDERS = {
   modelscope: { base: () => 'https://api-inference.modelscope.ai/v1', key: () => process.env.MODELSCOPE_API_KEY?.trim() },
@@ -251,9 +252,12 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     }
     const firstCap = reservation.followUpInput ? reservation.maxOutput - plan.maxTok : reservation.maxOutput;
     const body = { model: requestedModel, messages: prepared, [outputLimitParam]: firstCap };
-    if ((isRequesty || selected.provider === 'coarena') && effort) body.reasoning_effort = effort;
-    else if (effort === 'on' || effort === 'off') body.reasoning = { enabled: effort === 'on' };
-    else if (effort) body.reasoning = { effort };
+    const anthropic = Boolean(effort && selected.reasoningParam === 'anthropic');
+    if (effort && !anthropic) {
+      if (isRequesty || selected.provider === 'coarena' || selected.reasoningParam === 'reasoning_effort') body.reasoning_effort = effort;
+      else if (effort === 'on' || effort === 'off') body.reasoning = { enabled: effort === 'on' };
+      else body.reasoning = { effort };
+    }
     const estimatedInput = Math.ceil(inputBytes / 4) + prepared.length * 4 + 8 + imageTokens;
     const estimateUsage = ({ reply = '', reasoningText = '' }, providerUsage) => {
       const usage = reportedUsage(providerUsage, selected, checksModelIdentity);
@@ -271,10 +275,16 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       return;
     }
     dispatched = true;
+    const endpoint = base.replace(/\/+$/, '') + (anthropic ? '/messages' : '/chat/completions');
     const fetchCompletion = (payload, options) =>
-      fetchForChatJob(store, jobKey, email, base.replace(/\/+$/, '') + '/chat/completions', {
-        headers: { 'Content-Type': 'application/json', ...(apiKey && { Authorization: `Bearer ${apiKey}` }) },
-        body: payload, deadline, replyLimit, estimateUsage, reasoningLimit: reasoningAllowance,
+      fetchForChatJob(store, jobKey, email, endpoint, {
+        headers: {
+          'Content-Type': 'application/json',
+          ...(apiKey && (anthropic ? { 'x-api-key': apiKey } : { Authorization: `Bearer ${apiKey}` })),
+          ...(anthropic && { 'anthropic-version': '2023-06-01' }),
+        },
+        body: anthropic ? anthropicBody(payload, effort) : payload, anthropic,
+        deadline, replyLimit, estimateUsage, reasoningLimit: reasoningAllowance,
         mayPublish: (response, modelId) => {
           if (checksModelIdentity) return modelId === requestedModel;
           return selected.provider !== 'coarena' ||

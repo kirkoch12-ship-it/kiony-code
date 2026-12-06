@@ -12,6 +12,8 @@ let providerMode = 'reply';
 let providerPayload;
 const coarenaRequests = [];
 let geminiLengthLimited = false;
+const cometRequests = [];
+const modelScopeRequests = [];
 const kiloRequests = [];
 const requestyRequests = [];
 const gemmaUpstream = 'google/gemma-4-31b-it';
@@ -97,6 +99,36 @@ globalThis.fetch = async (input, options = {}) => {
     return Response.json({ model: body.model, usage: { prompt_tokens: 350, completion_tokens: 12, total_tokens: 362 },
       choices: [{ message: { content: 'На изображении бирюзовый квадрат.' }, finish_reason: 'stop' }] });
   }
+  if (url.hostname === 'api-inference.modelscope.ai' || url.hostname === 'api.cometapi.com') {
+    const body = JSON.parse(options.body);
+    const isComet = url.hostname === 'api.cometapi.com';
+    (isComet ? cometRequests : modelScopeRequests).push({ path: url.pathname, body });
+    if (isComet && url.pathname === '/v1/messages') {
+      const headers = new Headers(options.headers);
+      assert.equal(headers.get('x-api-key'), 'test-comet');
+      assert.equal(headers.get('anthropic-version'), '2023-06-01');
+      assert.equal(body.stream_options, undefined);
+      const usage = { input_tokens: 40, cache_read_input_tokens: 4, output_tokens: 1 };
+      if (body.thinking.type === 'disabled') {
+        return Response.json({ model: body.model, content: [{ type: 'text', text: 'Прямой ответ' }],
+          stop_reason: 'end_turn', usage: { ...usage, output_tokens: 8 } });
+      }
+      const chunks = [
+        { type: 'message_start', message: { model: body.model, usage } },
+        { type: 'content_block_start', content_block: { type: 'thinking', thinking: '' } },
+        { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'Краткое рассуждение.' } },
+        { type: 'content_block_delta', delta: { type: 'signature_delta', signature: 'internal-signature' } },
+        { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Готовый ответ' } },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 12 } },
+        { type: 'message_stop' },
+      ];
+      return new Response(chunks.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''),
+        { headers: { 'content-type': 'text/event-stream' } });
+    }
+    assert.equal(url.pathname, '/v1/chat/completions');
+    return Response.json({ model: body.model, usage: { prompt_tokens: 40, completion_tokens: 12, total_tokens: 52 },
+      choices: [{ message: { content: 'Готовый ответ' }, finish_reason: 'stop' }] });
+  }
   if (url.hostname === 'router.requesty.ai') {
     assert.equal(new Headers(options.headers).get('authorization'), 'Bearer requesty-fixture');
     if (url.pathname === '/v1/models') {
@@ -150,7 +182,8 @@ globalThis.fetch = async (input, options = {}) => {
     if (url.pathname.endsWith('/models')) {
       catalogStarted?.();
       if (catalogWait) await catalogWait;
-      return Response.json({ data: [{ id: 'recursive/flint-v1.1', pricing: { input: '0', output: '0.0' } }] });
+      return Response.json({ data: ['recursive/flint-v1.1', 'stealth/tinsel-alpha']
+        .map(id => ({ id, pricing: { input: '0', output: '0.0' } })) });
     }
     assert.equal(url.pathname, '/v1/chat/completions');
     providerCalls++;
@@ -628,6 +661,72 @@ await test('A long Gemini Plus request leaves room to continue on Free and repor
     assert.ok(usage.c <= initial.plusLimits.bud);
   } finally {
     geminiLengthLimited = false;
+  }
+});
+
+await test('Selectable reasoning sends each provider its supported parameter and preserves Claude streaming, images and usage', async () => {
+  const store = db();
+  const { createSession } = await import('../lib/sessions.mjs');
+  const address = 'reasoning-audit@example.test';
+  const session = await createSession(store, address);
+  await store.setJSON('u:' + address, { plan: 3, per: 'm', until: Date.now() + 86400000 });
+  const ask = async (model, reasoning, attachment) => {
+    const response = await api('chat', { token: session, body: {
+      model, reasoning, attachment, messages: [{ role: 'user', content: 'Проверка' }],
+    } });
+    assert.equal(response.status, 200);
+    await background.at(-1);
+    const { body: job } = await api('job?id=' + response.body.jobId, { token: session });
+    assert.equal(job.status, 'done', job.error);
+    return job;
+  };
+  process.env.COMETAPI_KEY = 'test-comet';
+  process.env.MODELSCOPE_API_KEY = 'test-modelscope';
+  try {
+    const { body: profile } = await api('me', { token: session });
+    const levels = id => profile.models.find(model => model.id === id).reasoningLevels;
+    assert.deepEqual(levels('gpt-6-luna'), ['none', 'low', 'medium', 'high', 'xhigh']);
+    assert.deepEqual(levels('gemma-4-31b-it'), ['high']);
+    assert.equal(levels('ergo-1-0'), undefined);
+    assert.equal(levels('mistral-nemo'), undefined);
+    assert.equal(levels('mimo-v2.6-flash'), undefined);
+    await ask('gpt-6-luna', 'none');
+    assert.equal(coarenaRequests.at(-1).reasoning_effort, 'none');
+    assert.equal(coarenaRequests.at(-1).max_tokens, profile.plusLimits.maxTok);
+    await ask('glm-5.2', 'high');
+    assert.equal(modelScopeRequests.at(-1).body.reasoning_effort, 'high');
+    await ask('tinsel-alpha', 'max');
+    assert.deepEqual(providerPayload.reasoning, { effort: 'max' });
+    await ask('gpt-6-2-sol', 'xhigh');
+    assert.equal(cometRequests.at(-1).body.reasoning_effort, 'xhigh');
+    assert.ok(cometRequests.at(-1).body.max_completion_tokens > 0);
+    assert.equal(cometRequests.at(-1).body.max_tokens, undefined);
+    await ask('mimo-v2.6-flash', 'off');
+    assert.equal(cometRequests.at(-1).body.thinking, undefined);
+
+    const attachment = { type: 'image', name: 'square.png',
+      content: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKUlEQVR4nO3NMQ0AAAgDsElB6qSjgoOkSf9m2lMRCAQCgUAgEAgEX4IFJViAPf9cmWUAAAAASUVORK5CYII=' };
+    const job = await ask('claude-haiku-5-5', 'high', attachment);
+    const claude = cometRequests.at(-1);
+    assert.equal(claude.path, '/v1/messages');
+    assert.deepEqual(claude.body.thinking, { type: 'adaptive', display: 'summarized' });
+    assert.deepEqual(claude.body.output_config, { effort: 'high' });
+    assert.deepEqual(claude.body.messages.at(-1).content[1], { type: 'image', source: {
+      type: 'base64', media_type: 'image/png', data: attachment.content.split(',')[1],
+    } });
+    assert.equal(job.reasoningText, 'Краткое рассуждение.');
+    assert.equal(job.reply, 'Готовый ответ');
+    assert.deepEqual(job.charge, { pool: 'other', requests: 1, tokens: 56, cost: 0.00000832 });
+
+    const plain = await ask('claude-haiku-5-5', 'off');
+    assert.deepEqual(cometRequests.at(-1).body.thinking, { type: 'disabled' });
+    assert.equal(plain.reply, 'Прямой ответ');
+    assert.ok(!plain.reasoningText);
+    await ask('claude-haiku-5-5', 'auto');
+    assert.equal(cometRequests.at(-1).path, '/v1/chat/completions');
+  } finally {
+    delete process.env.COMETAPI_KEY;
+    delete process.env.MODELSCOPE_API_KEY;
   }
 });
 
