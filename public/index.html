@@ -142,11 +142,15 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .attachment-photo{display:block;max-width:100%;max-height:240px;border-radius:7px;margin-top:6px}.attachment-photo.draft{width:54px;height:46px;object-fit:cover;margin:0}
 .reply-prose h3{margin:6px 0;font-size:1.15em}.reply-prose code{background:#303030;padding:1px 3px;border-radius:3px}
 #attachment-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#attach,#send,#remove-attachment{color:#bbb;background:transparent;padding:4px 7px;flex:none}
-#attach,#send{display:grid;place-items:center;width:36px;height:34px}
-#attach:hover,#send:hover{color:#eee}
-.send-arrow{position:relative;width:16px;height:1.5px;border-radius:1px;background:currentColor;transform:rotate(-90deg)}
-.send-arrow::after{content:"";position:absolute;right:0;top:50%;width:8px;height:8px;border-top:1.5px solid currentColor;border-right:1.5px solid currentColor;transform:translateY(-50%) rotate(45deg)}
+#attach,#remove-attachment{color:#bbb;background:transparent;padding:4px 7px;flex:none}
+#attach{display:grid;place-items:center;width:36px;height:34px}
+#attach:hover{color:#eee}
+#send{display:grid;place-items:center;flex:none;width:40px;height:40px;padding:0;border-radius:50%;background:#009fdd;color:#fff}
+#send:hover{background:#008fca}
+.send-arrow{position:relative;width:2.5px;height:18px;border-radius:2px;background:currentColor}
+.send-arrow::before,.send-arrow::after{content:"";position:absolute;top:0;left:50%;width:2.5px;height:11px;border-radius:2px;background:currentColor;transform-origin:50% 1.25px}
+.send-arrow::before{transform:translateX(-50%) rotate(45deg)}
+.send-arrow::after{transform:translateX(-50%) rotate(-45deg)}
 .paperclip{box-sizing:border-box;position:relative;width:10px;height:19px;border:1.5px solid currentColor;border-top:0;border-radius:0 0 6px 6px;transform:rotate(-38deg)}
 .paperclip::before{content:"";position:absolute;left:-1.5px;top:-3px;width:7px;height:13px;border:1.5px solid currentColor;border-bottom:0;border-radius:5px 5px 0 0}
 .paperclip::after{content:"";position:absolute;left:1.5px;top:5px;width:4px;height:10px;border:1.5px solid currentColor;border-top:0;border-radius:0 0 4px 4px}
@@ -170,6 +174,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .model-quota{display:table;margin:4px 0 0}
 .model-quota.quota-plus{background:#392c54}
 .model-quota.quota-pro{background:#3b3023}
+.model-quota.quota-other{background:#22364f}
 .model-group + .model-group{margin-top:14px}
 .model-group h4{margin:0 0 7px;font-size:17px;font-weight:700}
 .tier-free{--tier-accent:#8ce4aa}
@@ -191,7 +196,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 #h4,.msg.quota-free,.plan-quota.quota-free,.model-group h4.quota-free{color:#8ce4aa}
 #h5,.msg.quota-plus,.plan-quota.quota-plus,.model-group h4.quota-plus,.model-quota.quota-plus{color:#ddc7ff}
 #h6,.msg.quota-pro,.plan-quota.quota-pro,.model-group h4.quota-pro,.reply-charge.quota-pro,.model-quota.quota-pro{color:#f3c986}
-#h3,.msg.quota-other,.plan-quota.quota-other,.model-group h4.quota-other{color:#adc9f9}
+#h3,.msg.quota-other,.plan-quota.quota-other,.model-group h4.quota-other,.model-quota.quota-other{color:#adc9f9}
 .hintp{color:#8a8a8a;font-size:13px;margin-top:10px}
 .reply-reasoning{margin:0 0 10px;padding:8px 10px;border:1px solid #56446b;border-radius:8px;background:#262031;color:#dfc9f5;font: .94em/1.55 system-ui,sans-serif}
 .reply-reasoning summary{cursor:pointer;font-weight:600}
@@ -534,7 +539,7 @@ function reasoningDetails(text) {
   return details;
 }
 
-const modelGroupLabels = { free: 'Модели Free', plus: 'Модели Plus', pro: 'Модели Pro', other: 'Модели Ultra' };
+const modelGroupNames = { free: 'Free', plus: 'Plus', pro: 'Pro', other: 'Ultra' };
 const quotaFields = {
   free: ['#h4', 'freeUsage', 'freeLimits'],
   plus: ['#h5', 'plusUsage', 'plusLimits'],
@@ -549,7 +554,7 @@ function replyCharge(charge) {
   const cost = formatCost(charge.cost);
   const label = charge.reserved ? 'Расход с учётом резерва' : 'Расход за запрос';
   return el('div', 'reply-charge quota-' + charge.pool,
-    `${label} · ${modelGroupLabels[charge.pool]} · запросы ${charge.requests} · токены ${tokens}${reasoning} · $${cost}`);
+    `${label} · Модели ${modelGroupNames[charge.pool]} · запросы ${charge.requests} · токены ${tokens}${reasoning} · $${cost}`);
 }
 
 function drawLine(m, shownReasoning) {
@@ -894,11 +899,11 @@ function modelTier(m) {
 
 function openModels() {
   modal(`Модели · план ${st.planName}`, box => {
-    for (const [quota, title] of Object.entries(modelGroupLabels)) {
+    for (const [quota, name] of Object.entries(modelGroupNames)) {
       const models = st.models.filter(m => (m.free ? 'free' : m.plus ? 'plus' : m.pro ? 'pro' : 'other') === quota);
       if (!models.length) continue;
       const section = el('section', 'model-group');
-      section.append(el('h4', 'quota-' + quota, title));
+      section.append(el('h4', 'quota-' + quota, `Модели ${name}`));
       for (const m of models) {
         const tier = modelTier(m);
         const selected = m.id === model;
@@ -908,8 +913,8 @@ function openModels() {
         else if (!m.cap) button.append(`  —  ${m.unavailableReason || 'недоступна на плане'}`);
         else if (!m.pro) button.append(`  —  лимит ${m.cap} в день`);
         if (m.vision) button.append(el('span', 'model-vision', 'Картинки'));
-        if (quota === 'plus' || quota === 'pro') {
-          button.append(el('span', 'model-quota quota-' + quota, `Квота моделей ${quota === 'pro' ? 'Pro' : 'Plus'}`));
+        if (quota !== 'free') {
+          button.append(el('span', 'model-quota quota-' + quota, `Квота моделей ${name}`));
         }
         if (m.description) button.append(el('span', 'model-description', m.description));
         button.disabled = !m.cap;
@@ -942,7 +947,7 @@ function openPlans() {
       if (Number.isInteger(p.reasoningAllowance)) {
         details.append(el('div', 'plan-quota', `Запас на рассуждения · до ${p.reasoningAllowance.toLocaleString('ru-RU')} токенов за запрос`));
       }
-      for (const [key, label] of Object.entries(modelGroupLabels)) {
+      for (const [key, name] of Object.entries(modelGroupNames)) {
         const quota = p.quotas?.[key];
         if (!quota) continue;
         let text = `${quota.req} запросов · ${quota.tok} токенов в день`;
@@ -952,7 +957,7 @@ function openPlans() {
             : ` · бюджет в день $${quota.bud.m} (месячный план) / $${quota.bud.w} (недельный план)`;
         }
         details.append(el('div', 'plan-quota quota-' + key,
-          `${label} · ${text}. Ввод до ${quota.inTok}, предел текста ответа ≈${quota.maxTok} токенов.`));
+          `Модели ${name} · ${text}. Ввод до ${quota.inTok}, предел текста ответа ≈${quota.maxTok} токенов.`));
       }
       row.append(marker, details);
       box.append(row);
@@ -980,12 +985,12 @@ function openOwnerAccounts() {
           const row = el('div', 'row');
           row.append(el('strong', null, `${account.email} · ${account.plan}`));
           if (!account.verified) row.append(el('div', 'hintp', 'Почта не подтверждена'));
-          for (const [group, label] of Object.entries(modelGroupLabels)) {
+          for (const [group, name] of Object.entries(modelGroupNames)) {
             const q = account[group];
             if (!q) continue;
             const budget = q.budget === undefined ? '' : ` · $${q.cost.toFixed(4)}/${q.budget}`;
             row.append(el('div', 'plan-quota quota-' + group,
-              `${label} · запросы ${q.requests}/${q.requestLimit} · токены ${q.tokens}/${q.tokenLimit}${budget}`));
+              `Модели ${name} · запросы ${q.requests}/${q.requestLimit} · токены ${q.tokens}/${q.tokenLimit}${budget}`));
           }
           result.append(row);
         }
@@ -1254,7 +1259,7 @@ function quotaText(pool, detailed = false) {
   const approximate = usage.estimated ? '≈' : '';
   const plan = detailed && pool === 'other' ? ` · план ${st.planName}` : '';
   const budget = limits.bud === undefined ? '' : ` · ${approximate}$${formatCost(usage.c)}/${limits.bud}`;
-  let line = `${modelGroupLabels[pool]}${plan} · запросы ${usage.r}/${limits.req} · токены ${approximate}${usage.t}/${limits.tok}${budget} в день`;
+  let line = `Модели ${modelGroupNames[pool]}${plan} · запросы ${usage.r}/${limits.req} · токены ${approximate}${usage.t}/${limits.tok}${budget} в день`;
   if (!detailed) return line;
   line += `. Сообщение до ${limits.inTok} токенов, предел текста ответа ≈${limits.maxTok} токенов.`;
   if (pool === 'free') line += ' Квота общая для моделей с меткой Free.';
