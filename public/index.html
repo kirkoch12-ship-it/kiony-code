@@ -767,7 +767,8 @@ function saveChat() {
     const limit = savedChatLimit();
     const full = cloudHistoryEnabled ? cloudChatIds.size >= limit : saved.length > limit;
     if (!previous && full) {
-      showHistorySaveNotice(id, 'История заполнена. Новый чат доступен, пока он открыт. Чтобы сохранять новые чаты, можно освободить место командой /clear в старом чате.');
+      const storage = cloudHistoryEnabled ? 'в облаке' : 'в истории браузера';
+      showHistorySaveNotice(id, `История заполнена. Новый чат доступен, пока он открыт. Для сохранения новых чатов освободи место ${storage}.`);
       return;
     }
     chat.pinnedAt = previous?.pinnedAt;
