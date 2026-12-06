@@ -120,6 +120,8 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .chat-history-pin{flex:none}
 .chat-history-pin[aria-pressed="true"]{color:#f5d47d;border-color:#8b7441}
 .chat-history-count{color:#aaa;font-size:13px}
+.chat-history-archive{margin-top:8px}
+.chat-history-archive summary{cursor:pointer;padding:8px 0}
 .msg.err{color:#f87171}
 .msg.hint{color:#e0a458;font-size:13px}
 #stopLine{display:block;padding:4px 0;background:transparent;text-align:left}
@@ -666,6 +668,13 @@ function loadChats() {
   return orderChats(cachedChats.get(st.email));
 }
 
+function historyList() {
+  const chats = loadChats();
+  if (chats.length <= savedChatLimit() || !cloudChatIds.size) return chats;
+  const priority = chat => chat.pinnedAt ? 2 : Number(cloudChatIds.has(chat.id));
+  return chats.sort((a, b) => priority(b) - priority(a));
+}
+
 function cacheChats(chats) {
   const ordered = orderChats(chats);
   cachedChats.set(st.email, ordered);
@@ -756,7 +765,8 @@ function saveChat() {
     const saved = loadChats();
     const previous = saved.find(item => item.id === id);
     const limit = savedChatLimit();
-    if (!previous && (saved.length > limit || cloudHistoryEnabled && saved.length >= limit)) {
+    const full = cloudHistoryEnabled ? cloudChatIds.size >= limit : saved.length > limit;
+    if (!previous && full) {
       showHistorySaveNotice(id, 'История заполнена. Новый чат доступен, пока он открыт. Чтобы сохранять новые чаты, можно освободить место командой /clear в старом чате.');
       return;
     }
@@ -765,6 +775,7 @@ function saveChat() {
     const persisted = cacheChats(cloudHistoryEnabled ? next : next.slice(0, Math.max(limit, saved.length)));
     if (cloudHistoryEnabled && (cloudChatIds.has(id) || cloudChatIds.size < limit)) {
       try { await uploadChat(chat); } catch (error) {
+        if (error.code === 'history_limit') await refreshCloudHistory().catch(() => {});
         showHistorySaveNotice(id, error.message + (persisted ? ' Чат доступен в этом браузере.' : ' Чат доступен до перезагрузки страницы.'));
       }
     } else if (!persisted) say('hint', 'В браузере не хватило места для сохранения чата.');
@@ -797,15 +808,22 @@ function setChatPinned(id, pinned) {
 }
 
 function renderChatHistory(container, focusedId, message) {
-  const chats = loadChats();
+  const chats = historyList();
+  const limit = savedChatLimit();
+  const visible = Math.min(chats.length, limit);
   const count = chats.filter(chat => chat.pinnedAt).length;
   const status = el('div', 'msg hint', message);
   status.setAttribute('role', 'status');
   status.hidden = !message;
-  container.replaceChildren(el('div', 'chat-history-count', historyStorageText(chats)),
+  const cloud = cloudHistoryEnabled ? ` · В облаке ${cloudChatIds.size} из ${limit}` : '';
+  container.replaceChildren(el('div', 'chat-history-count', `В списке ${visible} из ${limit}${cloud}`),
     el('div', 'chat-history-count', `Закреплено ${count} из ${st.pinnedChats ?? 1}`));
   if (!chats.length) container.append(el('div', 'msg sys', 'Сохранённых чатов пока нет.'));
+  const archive = el('details', 'chat-history-archive');
+  if (chats.length > visible) archive.append(el('summary', null, `Архив · ${chats.length - visible}`));
   chats.forEach((chat, index) => {
+    const archived = index >= visible;
+    if (index === visible) container.append(archive);
     const row = el('div', 'chat-history-row');
     const date = new Date(chat.t).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
     const open = el('button', 'g chat-history-open', `${index}. ${chat.title} · ${date}`);
@@ -834,8 +852,11 @@ function renderChatHistory(container, focusedId, message) {
       }
     };
     row.append(open, toggle);
-    container.append(row);
-    if (chat.id === focusedId) toggle.focus({ preventScroll: true });
+    (archived ? archive : container).append(row);
+    if (chat.id === focusedId) {
+      if (archived) archive.open = true;
+      toggle.focus({ preventScroll: true });
+    }
   });
   container.append(status);
   if (chats.length) container.append(el('div', 'msg hint', 'Открыть: /open НОМЕР · Новый чат: /new'));
@@ -1357,7 +1378,7 @@ async function command(line) {
     return say('history');
   }
   if (c === '/open') {
-    const x = loadChats()[Number(arg)];
+    const x = historyList()[Number(arg)];
     if (!x) return say('err', 'Нет такого чата. Список: /history');
     return openChat(x);
   }
