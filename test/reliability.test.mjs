@@ -90,9 +90,14 @@ globalThis.fetch = async (input, options = {}) => {
     assert.equal(url.pathname, '/api/v1/chat/completions');
     const body = JSON.parse(options.body);
     kiloRequests.push({ body, authorization: new Headers(options.headers).get('authorization') });
-    const chunk = { model: kiloResponseModel ?? body.model, choices: [{ delta: { reasoning: 'Проверка' } }] };
-    const answer = { choices: [{ delta: { content: 'Квадрат' }, finish_reason: 'stop' }] };
-    const usage = { choices: [], usage: { prompt_tokens: 30, completion_tokens: 10, total_tokens: 40, cost: kiloCost } };
+    const reasoningExhausted = body.reasoning?.effort === 'xhigh';
+    const thinking = body.reasoning?.effort === 'none' ? {} : { reasoning: 'Проверка' };
+    const chunk = { model: kiloResponseModel ?? body.model, choices: [{ delta: thinking }] };
+    const answer = { choices: [reasoningExhausted
+      ? { delta: {}, finish_reason: 'length' } : { delta: { content: 'Квадрат' }, finish_reason: 'stop' }] };
+    const output = reasoningExhausted ? body.max_tokens : 10;
+    const usage = { choices: [], usage: { prompt_tokens: 30, completion_tokens: output, total_tokens: 30 + output, cost: kiloCost,
+      ...(reasoningExhausted && { completion_tokens_details: { reasoning_tokens: output } }) } };
     return new Response([chunk, answer, usage].map(event => `data: ${JSON.stringify(event)}\n\n`).join('') + 'data: [DONE]\n\n',
       { headers: { 'content-type': 'text/event-stream' } });
   }
@@ -265,6 +270,48 @@ await test('Kilo uses an independent Pro quota and allows only verified free end
     delete process.env.KILO_API_KEY;
     kiloCost = 0;
     process.env.VERCEL_ENV = 'production';
+  }
+});
+
+await test('Pro auto leaves the generation budget for code and reports the exact limit for exhausted reasoning', async () => {
+  const ask = async (model, content, reasoning) => {
+    const response = await api('chat', { token, body: { model, messages: [{ role: 'user', content }], reasoning } });
+    assert.equal(response.status, 200);
+    await background.at(-1);
+    return (await api('job?id=' + response.body.jobId, { token })).body;
+  };
+  const code = 'Напиши хтмл код небольшой игры с машинами';
+  for (const model of ['particle-1', 'ernie-5.5-flash-preview']) {
+    const job = await ask(model, code);
+    assert.equal(job.status, 'done');
+    assert.equal(job.reasoningText, '');
+    assert.equal(kiloRequests.at(-1).body.reasoning.effort, 'none');
+  }
+  assert.equal((await ask('particle-1', 'Объясни, как работает столкновение машин')).status, 'done');
+  assert.equal(kiloRequests.at(-1).body.reasoning.effort, 'low');
+
+  const failed = await ask('particle-1', code, 'xhigh');
+  assert.equal(kiloRequests.at(-1).body.reasoning.effort, 'xhigh');
+  assert.equal(failed.status, 'error');
+  assert.equal(failed.limit, 'response');
+  assert.equal(failed.generationCap, 8192);
+  assert.equal(failed.charge.reasoningTokens, 8192);
+  assert.equal(failed.charge.tokens, 8222);
+  assert.equal(failed.retryWithoutReasoning, true);
+  assert.match(failed.error, /лимит генерации на один запрос \(8\s192 токенов/);
+
+  const { current } = dailyUsageKeys(email, 'pro');
+  const store = db();
+  const quota = await store.get(current, { type: 'json' });
+  try {
+    await store.setJSON(current, { ...quota, t: 39000 });
+    const constrained = await ask('particle-1', code, 'xhigh');
+    assert.equal(constrained.limit, 'tokens');
+    assert.ok(constrained.generationCap < 1000);
+    assert.match(constrained.error, /остаток дневной квоты токенов/);
+    assert.equal(constrained.retryWithoutReasoning, undefined);
+  } finally {
+    await store.setJSON(current, quota);
   }
 });
 

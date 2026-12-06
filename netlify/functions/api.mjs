@@ -231,7 +231,8 @@ async function me(req) {
     models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => ({
       id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus), pro: Boolean(m.pro),
       outputPrice: m.output / 1000,
-      reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, vision: Boolean(m.vision),
+      reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, adaptiveReasoning: m.adaptiveReasoning,
+      vision: Boolean(m.vision),
       cap: m.caps?.[plan] ?? (m.free ? freeLimits.req : m.pro ? proLimits.req : 0),
     })),
     plans: PLANS.map((x, i) => ({
@@ -287,7 +288,8 @@ async function job(req, cancel = false) {
     : undefined;
   return json(200, { status: j.status, cancelRequested: j.cancelRequested, reply: j.reply,
     reasoningText: j.reasoningText, progress: j.cancelRequested ? undefined : j.progress,
-    charge: j.charge, error: j.error, limit: j.limit, usage });
+    charge: j.charge, error: j.error, limit: j.limit, generationCap: j.generationCap,
+    retryWithoutReasoning: j.retryWithoutReasoning, usage });
 }
 
 async function code(req) {

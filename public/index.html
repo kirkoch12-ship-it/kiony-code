@@ -29,7 +29,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 
 #head{margin:12px 12px 0;border:1px solid #3a3a3a;border-radius:10px;padding:12px 14px;display:flex;gap:16px;align-items:center}
 .mascot{flex:0 0 92px;width:92px;padding:0;background:none;color:inherit;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
-.mascot:focus-visible,#attach:focus-visible{outline:2px solid #d97757;outline-offset:3px}
+.mascot:focus-visible,#attach:focus-visible,#send:focus-visible{outline:2px solid #d97757;outline-offset:3px}
 .pet-art{width:100%;height:auto;display:block;overflow:visible}
 .pet-art .crab-eye,.pet-art .crab-leg{transform-box:fill-box}
 .pet-art .crab-eye{transform-origin:center}
@@ -123,6 +123,8 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .msg.hint{color:#e0a458;font-size:13px}
 #stopLine{display:block;padding:4px 0;background:transparent;text-align:left}
 .msg.limit-warning{display:flex;align-items:flex-start;gap:8px;padding:9px 10px;border:1px solid #84651f;border-radius:8px;background:#342a13;color:#ffe29a;font-size:13px}
+.retry-without-reasoning{display:table;margin-top:8px}
+.retry-without-reasoning:disabled{opacity:.55;cursor:default}
 .limit-warning-content{min-width:0}
 .limit-warning-content strong{display:block;margin-bottom:4px}
 .limit-warning-cta{display:block;margin-top:8px;padding:5px 9px;background:#ffe29a;color:#29200e;border:1px solid #ffe29a;border-radius:5px;font:inherit;font-weight:bold}
@@ -140,9 +142,11 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .attachment-photo{display:block;max-width:100%;max-height:240px;border-radius:7px;margin-top:6px}.attachment-photo.draft{width:54px;height:46px;object-fit:cover;margin:0}
 .reply-prose h3{margin:6px 0;font-size:1.15em}.reply-prose code{background:#303030;padding:1px 3px;border-radius:3px}
 #attachment-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#attach,#remove-attachment{color:#bbb;background:transparent;padding:4px 7px;flex:none}
-#attach{display:grid;place-items:center;width:36px;height:34px}
-#attach:hover{color:#eee}
+#attach,#send,#remove-attachment{color:#bbb;background:transparent;padding:4px 7px;flex:none}
+#attach,#send{display:grid;place-items:center;width:36px;height:34px}
+#attach:hover,#send:hover{color:#eee}
+.send-arrow{position:relative;width:16px;height:1.5px;border-radius:1px;background:currentColor;transform:rotate(-38deg)}
+.send-arrow::after{content:"";position:absolute;right:0;top:50%;width:8px;height:8px;border-top:1.5px solid currentColor;border-right:1.5px solid currentColor;transform:translateY(-50%) rotate(45deg)}
 .paperclip{box-sizing:border-box;position:relative;width:10px;height:19px;border:1.5px solid currentColor;border-top:0;border-radius:0 0 6px 6px;transform:rotate(-38deg)}
 .paperclip::before{content:"";position:absolute;left:-1.5px;top:-3px;width:7px;height:13px;border:1.5px solid currentColor;border-bottom:0;border-radius:5px 5px 0 0}
 .paperclip::after{content:"";position:absolute;left:1.5px;top:5px;width:4px;height:10px;border:1.5px solid currentColor;border-top:0;border-radius:0 0 4px 4px}
@@ -331,7 +335,11 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 <div id="menu" hidden></div>
 <div id="attachment-bar" hidden><img id="attachment-preview" class="attachment-photo draft" alt="Фото во вложении" hidden><span id="attachment-name"></span><button id="remove-attachment" type="button" aria-label="Убрать вложение">×</button></div>
 <input id="attachment-input" type="file" hidden>
-<div id="inbox" hidden><button id="attach" type="button" aria-label="Прикрепить файл или изображение"><span class="paperclip" aria-hidden="true"></span></button><span class="p">❯</span><input id="in" autocomplete="off" placeholder="напиши запрос или / для команд"></div>
+<form id="inbox" hidden>
+  <button id="attach" type="button" aria-label="Прикрепить файл или изображение"><span class="paperclip" aria-hidden="true"></span></button>
+  <span class="p">❯</span><input id="in" autocomplete="off" placeholder="напиши запрос или / для команд">
+  <button id="send" type="submit" aria-label="Отправить"><span class="send-arrow" aria-hidden="true"></span></button>
+</form>
 <div id="status" hidden><span id="stL"></span><span>/ команды</span></div>
 <div id="mask" hidden><div id="modal"></div></div>
 
@@ -537,10 +545,11 @@ const formatCost = cost => cost.toFixed(9).replace(/\.?0+$/, '');
 
 function replyCharge(charge) {
   const tokens = charge.tokens.toLocaleString('ru-RU');
+  const reasoning = charge.reasoningTokens > 0 ? ` (из них рассуждения ${charge.reasoningTokens.toLocaleString('ru-RU')})` : '';
   const cost = formatCost(charge.cost);
   const label = charge.reserved ? 'Расход с учётом резерва' : 'Расход за запрос';
   return el('div', 'reply-charge quota-' + charge.pool,
-    `${label} · ${modelGroupLabels[charge.pool]} · запросы ${charge.requests} · токены ${tokens} · $${cost}`);
+    `${label} · ${modelGroupLabels[charge.pool]} · запросы ${charge.requests} · токены ${tokens}${reasoning} · $${cost}`);
 }
 
 function drawLine(m, shownReasoning) {
@@ -593,6 +602,16 @@ function drawLine(m, shownReasoning) {
   }
   else if (m.attachmentName) d.append(el('div', 'model-description', '📎 ' + m.attachmentName));
   if (m.charge) d.append(replyCharge(m.charge));
+  if (m.retry) {
+    const retry = el('button', 'g retry-without-reasoning', 'Повторить без рассуждений');
+    retry.type = 'button';
+    retry.disabled = m.retry.used;
+    retry.onclick = () => {
+      const { text, modelId, attachment } = m.retry;
+      if (startRun(text, { modelId, attachment, reasoning: 'none' })) retry.disabled = m.retry.used = true;
+    };
+    d.append(retry);
+  }
   $('#log').appendChild(d);
 }
 function draw() { $('#log').innerHTML = ''; logLines.forEach(line => drawLine(line)); $('#log').scrollTop = 1e9; }
@@ -930,7 +949,7 @@ function openPlans() {
             : ` · бюджет в день $${quota.bud.m} (месячный план) / $${quota.bud.w} (недельный план)`;
         }
         details.append(el('div', 'plan-quota quota-' + key,
-          `${label} · ${text}. Ввод до ${quota.inTok}, ответ до ${quota.maxTok} токенов.`));
+          `${label} · ${text}. Ввод до ${quota.inTok}, генерация до ${quota.maxTok} токенов.`));
       }
       row.append(marker, details);
       box.append(row);
@@ -1081,6 +1100,9 @@ function openReasoning(selected) {
   const current = preferredReasoning(selected);
   modal('Рассуждения · ' + selected.name, box => {
     box.append(el('div', 'msg limit-warning', '⚠ ' + reasoningWarning));
+    if (selected.adaptiveReasoning) {
+      box.append(el('p', 'hintp', 'По умолчанию для написания кода модель сразу отвечает, а для остальных запросов используется низкий уровень рассуждений.'));
+    }
     const levels = selected.reasoningDefault ? selected.reasoningLevels : ['auto', ...selected.reasoningLevels];
     levels.forEach(level => {
       const button = el('button', 'tbtn ' + reasoningClass(level), (level === current ? '● ' : '') + reasoningLabels[level]);
@@ -1226,7 +1248,7 @@ function quotaText(pool, detailed = false) {
   const budget = limits.bud === undefined ? '' : ` · ${approximate}$${formatCost(usage.c)}/${limits.bud}`;
   let line = `${modelGroupLabels[pool]}${plan} · запросы ${usage.r}/${limits.req} · токены ${approximate}${usage.t}/${limits.tok}${budget} в день`;
   if (!detailed) return line;
-  line += `. Сообщение до ${limits.inTok} токенов, ответ до ${limits.maxTok}.`;
+  line += `. Сообщение до ${limits.inTok} токенов, генерация до ${limits.maxTok} на рассуждения и ответ.`;
   if (pool === 'free') line += ' Квота общая для моделей с меткой Free.';
   if (pool === 'pro') line += ' Квота общая для моделей Pro.';
   if (pool === 'plus') {
@@ -1319,7 +1341,8 @@ function showLimitErrorHelp(message) {
   else if (message.startsWith('Дневного остатка токенов')) showLimitWarning(dailyLimitHelp, 'tokens');
   else if (message.startsWith('Лимит запросов на сегодня исчерпан')) showLimitWarning(dailyLimitHelp, 'requests');
   else if (/лимит \d+ в день исчерпан$/.test(message)) showLimitWarning('Дневной лимит этой модели обновится на следующий день.');
-  else if (message.startsWith('Лимит генерации исчерпан')) showLimitWarning('Разбей задачу на части.');
+  else if (message.startsWith('Достигнут доступный остаток дневной квоты токенов')) showLimitWarning(dailyLimitHelp, 'tokens');
+  else if (message.startsWith('Достигнут предел генерации по остатку дневного бюджета')) showLimitWarning(dailyLimitHelp, 'budget');
   else if (message.startsWith('Сообщение длиннее')) showLimitWarning('Разбей задачу на части.', 'input');
   else if (/^(Дневной лимит приостановлен|Провайдер превысил выделенный лимит)/.test(message)) showLimitWarning('Расход провайдера вышел за выделенный лимит. Дождись обновления дневных лимитов.');
 }
@@ -1403,10 +1426,9 @@ function stopGeneration() {
   activeRun.stopLine.disabled = true;
 }
 
-async function run(text) {
-  const selected = st.models.find(m => m.id === model && m.cap);
+async function run(text, { modelId = model, attachment = pendingAttachment, reasoning } = {}) {
+  const selected = st.models.find(m => m.id === modelId && m.cap);
   if (!selected) return say('err', 'Модель недоступна на твоём плане. Выбери другую: /models');
-  const attachment = pendingAttachment;
   if (attachment?.type === 'image' && !selected.vision) {
     $('#in').value = text;
     return say('hint', 'Для картинки выбери модель с меткой «Картинки» в /models.');
@@ -1414,7 +1436,7 @@ async function run(text) {
   const previousReply = hist.at(-1);
   const continuation = !attachment && previousReply?.role === 'assistant' && /^(продолж|допиши|continue\b)/i.test(text);
   const attachmentPhoto = attachment?.type === 'image' ? attachment.preview || attachment.content : undefined;
-  if (attachment) setAttachment(undefined);
+  if (attachment && attachment === pendingAttachment) setAttachment(undefined);
   const userLine = { cls: 'user', text: '❯ ' + text, attachmentName: attachment?.name, attachmentPhoto };
   logLines.push(userLine);
   drawLine(userLine);
@@ -1434,8 +1456,8 @@ async function run(text) {
   const currentRun = { stopLine, preview, cancelRequested: false, finished: false };
   activeRun = currentRun;
   try {
-    const level = preferredReasoning(selected);
-    const { jobId } = await call('/chat', { model, messages: hist.slice(-16).map(({ role, content, continuation, fileText }, index, turns) => ({ role, content: index === turns.length - 1 ? content : (fileText || content).slice(0, 120000), continuation })), attachment, reasoning: level === 'auto' ? undefined : level });
+    const level = reasoning ?? preferredReasoning(selected);
+    const { jobId } = await call('/chat', { model: selected.id, messages: hist.slice(-16).map(({ role, content, continuation, fileText }, index, turns) => ({ role, content: index === turns.length - 1 ? content : (fileText || content).slice(0, 120000), continuation })), attachment: attachment ?? undefined, reasoning: level === 'auto' ? undefined : level });
     const query = '?id=' + encodeURIComponent(jobId);
     const deadline = Date.now() + 280000;
     let res;
@@ -1492,7 +1514,9 @@ async function run(text) {
         logLines.push(line);
         drawLine(line, preview.details());
       }
-      throw new Error(res.error);
+      throw Object.assign(new Error(res.error), {
+        retry: res.retryWithoutReasoning ? { text, modelId: selected.id, attachment: attachment ?? null } : undefined,
+      });
     }
     const editName = attachment?.type === 'text' ? attachment.name : continuation ? previousReply.editName : undefined;
     let fileText;
@@ -1519,9 +1543,10 @@ async function run(text) {
     logLines.push(replyLine);
     drawLine(replyLine, preview.details());
     $('#log').scrollTop = 1e9;
-    if (res.limit === 'tokens') showLimitWarning('Ответ остановлен на доступном остатке токенов на сегодня. ' + dailyLimitHelp, 'tokens');
-    if (res.limit === 'budget') showLimitWarning('Ответ остановлен на доступном денежном остатке на сегодня. ' + dailyLimitHelp, 'budget');
-    if (res.limit === 'response') showLimitWarning('Достигнут предел длины ответа. Попроси продолжить с места остановки.', 'response');
+    const cap = res.generationCap ? ` (${res.generationCap.toLocaleString('ru-RU')} токенов)` : '';
+    if (res.limit === 'tokens') showLimitWarning(`Достигнут доступный остаток дневной квоты токенов${cap}. ${dailyLimitHelp}`, 'tokens');
+    if (res.limit === 'budget') showLimitWarning(`Достигнут предел генерации по остатку дневного бюджета${cap}. ${dailyLimitHelp}`, 'budget');
+    if (res.limit === 'response') showLimitWarning(`Достигнут лимит генерации на один запрос${cap}. Попроси продолжить с места остановки.`, 'response');
     if (res.limit === 'interrupted') {
       say('err', res.error);
       say('hint', 'Полученная часть ответа сохранена. Можно попросить продолжить с места остановки.');
@@ -1530,7 +1555,10 @@ async function run(text) {
   } catch (e) {
     if (!currentRun.finished || requestHistory.at(-1)?.role === 'user') requestHistory.pop();
     if (hist === requestHistory) {
-      say('err', 'Ошибка: ' + e.message);
+      const line = { cls: 'err', text: 'Ошибка: ' + e.message, retry: e.retry };
+      logLines.push(line);
+      drawLine(line);
+      $('#log').scrollTop = 1e9;
       showLimitErrorHelp(e.message);
       if (/endpoint|unavailable|closed|недоступ|время ожидания/i.test(e.message)) say('hint', 'Можно выбрать другую модель: /models');
     }
@@ -1655,21 +1683,32 @@ $('#attachment-input').onchange = event => {
   input.value = '';
 };
 $('#in').addEventListener('input', e => showMenu(e.target.value));
-$('#in').addEventListener('keydown', e => {
-  if (e.key !== 'Enter') return;
+function startRun(text, options) {
+  if (readingAttachment) return false;
+  if (busy) {
+    say('hint', 'Ответ ещё готовится. Нажми ■ Остановить или дождись ответа.');
+    return false;
+  }
+  busy = true;
+  run(text, options).catch(err => say('err', 'Ошибка: ' + err.message)).finally(() => { busy = false; });
+  return true;
+}
+
+$('#inbox').addEventListener('submit', e => {
+  e.preventDefault();
   if (readingAttachment) return;
-  const t = e.target.value.trim() || (pendingAttachment?.type === 'image' ? 'Опиши эту картинку.' : '');
-  e.target.value = '';
-  showMenu('');
+  const input = $('#in');
+  const draft = input.value;
+  const t = draft.trim() || (pendingAttachment?.type === 'image' ? 'Опиши эту картинку.' : '');
   if (!t) return;
+  input.value = '';
+  showMenu('');
   if (t.startsWith('/')) {
     say('user', '❯ ' + t);
     command(t).catch(err => say('err', 'Ошибка: ' + err.message));
     return;
   }
-  if (busy) return say('hint', 'Ответ ещё готовится. Нажми ■ Остановить или дождись ответа.');
-  busy = true;
-  run(t).catch(err => say('err', 'Ошибка: ' + err.message)).finally(() => { busy = false; });
+  if (!startRun(t)) input.value = draft;
 });
 
 call('/auth/config').then(config => { authConfig = config; renderAuth(); }).catch(() => {});
