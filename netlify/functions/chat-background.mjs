@@ -24,6 +24,7 @@ const generationLimitLabels = {
   provider: 'Достигнут предел генерации у провайдера',
   tokens: 'Достигнут доступный остаток дневной квоты токенов',
   budget: 'Достигнут предел генерации по остатку дневного бюджета',
+  'request-budget': 'Достигнут денежный лимит на один запрос',
 };
 
 async function checkFreePricing(base, modelId, provider, apiKey, needsVision) {
@@ -250,7 +251,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     }
     const firstCap = reservation.followUpInput ? reservation.maxOutput - plan.maxTok : reservation.maxOutput;
     const body = { model: requestedModel, messages: prepared, [outputLimitParam]: firstCap };
-    if (isRequesty && effort) body.reasoning_effort = effort;
+    if ((isRequesty || selected.provider === 'coarena') && effort) body.reasoning_effort = effort;
     else if (effort === 'on' || effort === 'off') body.reasoning = { enabled: effort === 'on' };
     else if (effort) body.reasoning = { effort };
     const estimatedInput = Math.ceil(inputBytes / 4) + prepared.length * 4 + 8 + imageTokens;

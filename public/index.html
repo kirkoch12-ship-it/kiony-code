@@ -1269,6 +1269,7 @@ function quotaText(pool, detailed = false) {
     const names = st.models.filter(m => m.plus).map(m => m.name).join(', ');
     if (names) line += ' Модели: ' + names + '.';
   }
+  if (limits.requestBudgetPercent) line += ` Один платный запрос использует до ${limits.requestBudgetPercent}% дневного бюджета.`;
   if (usage.estimated) line += ' ≈ — предварительный расход.';
   return line;
 }
@@ -1339,7 +1340,6 @@ async function command(line) {
 const dailyLimitHelp = 'Текущий лимит обновится на следующий день.';
 
 const planOffers = {
-  budget: 'Повысьте тарифный план для увеличения дневного бюджета',
   tokens: 'Повысьте тарифный план, чтобы получить больше токенов в день',
   requests: 'Повысьте тарифный план, чтобы отправлять больше запросов в день',
   response: 'Повысьте тарифный план для более длинных ответов',
@@ -1351,12 +1351,14 @@ function showLimitWarning(text, limit) {
 }
 
 function showLimitErrorHelp(message) {
-  if (message.startsWith('Дневного бюджета')) showLimitWarning(dailyLimitHelp, 'budget');
-  else if (message.startsWith('Дневного остатка токенов')) showLimitWarning(dailyLimitHelp, 'tokens');
+  if (/^(Дневного бюджета|Достигнут предел генерации по остатку дневного бюджета)/.test(message)) {
+    showLimitWarning('Остаток бюджета виден в /limits. Попробуй сократить запрос или выбрать модель из Free или Pro.');
+  } else if (/^(Денежного лимита на один запрос|Достигнут денежный лимит на один запрос)/.test(message)) {
+    showLimitWarning('На один запрос выделяется часть дневного бюджета. Попробуй сократить запрос или снизить уровень рассуждений, если он доступен.');
+  } else if (message.startsWith('Дневного остатка токенов')) showLimitWarning(dailyLimitHelp, 'tokens');
   else if (message.startsWith('Лимит запросов на сегодня исчерпан')) showLimitWarning(dailyLimitHelp, 'requests');
   else if (/лимит \d+ в день исчерпан$/.test(message)) showLimitWarning('Дневной лимит этой модели обновится на следующий день.');
   else if (message.startsWith('Достигнут доступный остаток дневной квоты токенов')) showLimitWarning(dailyLimitHelp, 'tokens');
-  else if (message.startsWith('Достигнут предел генерации по остатку дневного бюджета')) showLimitWarning(dailyLimitHelp, 'budget');
   else if (message.startsWith('Сообщение длиннее')) showLimitWarning('Разбей задачу на части.', 'input');
   else if (/^(Дневной лимит приостановлен|Провайдер превысил выделенный лимит)/.test(message)) showLimitWarning('Расход провайдера вышел за выделенный лимит. Дождись обновления дневных лимитов.');
 }
@@ -1559,7 +1561,8 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
     $('#log').scrollTop = 1e9;
     const cap = res.generationCap ? ` (${res.generationCap.toLocaleString('ru-RU')} токенов)` : '';
     if (res.limit === 'tokens') showLimitWarning(`Достигнут доступный остаток дневной квоты токенов${cap}. ${dailyLimitHelp}`, 'tokens');
-    if (res.limit === 'budget') showLimitWarning(`Достигнут предел генерации по остатку дневного бюджета${cap}. ${dailyLimitHelp}`, 'budget');
+    if (res.limit === 'budget') showLimitWarning('Длина ответа ограничена остатком дневного бюджета. Остаток виден в /limits. Можно продолжить с моделью из Free или Pro.');
+    if (res.limit === 'request-budget') showLimitWarning('Достигнут денежный лимит на один запрос. Можно попросить продолжить в пределах оставшегося бюджета.');
     if (res.limit === 'response') showLimitWarning(`Достигнут лимит генерации на один запрос${cap}. Попроси продолжить с места остановки.`, 'response');
     if (res.limit === 'reply') showLimitWarning(`Достигнут предел текста ответа (≈${res.generationCap.toLocaleString('ru-RU')} токенов). Попроси продолжить с места остановки.`, 'response');
     if (res.limit === 'generation') showLimitWarning(`Исчерпан общий запас генерации на рассуждения и ответ${cap}. Попроси продолжить с места остановки.`, 'response');

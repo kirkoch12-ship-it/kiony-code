@@ -11,6 +11,7 @@ let version = 0;
 let providerMode = 'reply';
 let providerPayload;
 const coarenaRequests = [];
+let geminiLengthLimited = false;
 const kiloRequests = [];
 const requestyRequests = [];
 const gemmaUpstream = 'google/gemma-4-31b-it';
@@ -85,6 +86,14 @@ globalThis.fetch = async (input, options = {}) => {
     assert.equal(url.pathname, '/api/v1/chat/completions');
     const body = JSON.parse(options.body);
     coarenaRequests.push(body);
+    if (body.model === 'gemini-3-8-flash' && geminiLengthLimited) {
+      const prompt = 70;
+      const completion = body.max_tokens;
+      return Response.json({ model: body.model, usage: {
+        prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion,
+        completion_tokens_details: { reasoning_tokens: 512 },
+      }, choices: [{ message: { content: 'Часть ответа' }, finish_reason: 'length' }] });
+    }
     return Response.json({ model: body.model, usage: { prompt_tokens: 350, completion_tokens: 12, total_tokens: 362 },
       choices: [{ message: { content: 'На изображении бирюзовый квадрат.' }, finish_reason: 'stop' }] });
   }
@@ -577,6 +586,49 @@ await test('Coarena vision models accept the same inline image path and use the 
   assert.equal(error.status, 'error');
   assert.match(error.error, /не принимает картинки/);
   assert.equal(coarenaRequests.length, requestCount + 2);
+});
+
+await test('A long Gemini Plus request leaves room to continue on Free and reports the two budget limits separately', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const session = await createSession(db(), 'gemini-budget@example.test');
+  const profile = async () => (await api('me', { token: session })).body;
+  const model = 'gemini-3-8-flash';
+  const messages = [{ role: 'user', content: 'Напиши небольшую игру на HTML.' }];
+  const ask = async (turns, reasoning) => {
+    const response = await api('chat', { token: session, body: { model, messages: turns, reasoning } });
+    assert.equal(response.status, 200);
+    await background.at(-1);
+    return (await api('job?id=' + response.body.jobId, { token: session })).body;
+  };
+  const initial = await profile();
+  assert.equal(initial.plusLimits.bud, 0.014);
+  assert.equal(initial.plusLimits.requestBudgetPercent, 70);
+  assert.deepEqual(initial.models.find(m => m.id === model).reasoningLevels, ['low', 'medium', 'high', 'max']);
+  assert.equal(initial.models.find(m => m.id === model).reasoningDefault, 'low');
+
+  geminiLengthLimited = true;
+  try {
+    const first = await ask(messages);
+    assert.equal(first.status, 'done');
+    assert.equal(first.limit, 'request-budget');
+    assert.equal(first.charge.reasoningTokens, 512);
+    assert.equal(coarenaRequests.at(-1).reasoning_effort, 'low');
+    assert.equal(first.generationCap, coarenaRequests.at(-1).max_tokens);
+    assert.ok(first.charge.cost > 0.009 && first.charge.cost <= 0.0098);
+
+    const second = await ask([...messages, { role: 'assistant', content: first.reply },
+      { role: 'user', content: 'Продолжи', continuation: true }], 'max');
+    assert.equal(second.status, 'done');
+    assert.equal(second.limit, 'budget');
+    assert.equal(coarenaRequests.at(-1).reasoning_effort, 'max');
+    assert.ok(second.generationCap > 1000 && second.generationCap < first.generationCap);
+    const usage = (await profile()).plusUsage;
+    assert.equal(usage.r, 2);
+    assert.equal(usage.t, first.charge.tokens + second.charge.tokens);
+    assert.ok(usage.c <= initial.plusLimits.bud);
+  } finally {
+    geminiLengthLimited = false;
+  }
 });
 
 await test('Chat progresses pending to done and settles the Free pool with the reported token count', async () => {

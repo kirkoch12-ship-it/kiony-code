@@ -226,7 +226,10 @@ async function me(req) {
     usage: { ...usage, m: { ...usage.m, ...plusUsage.m, ...proUsage.m } },
     freeLimits,
     freeUsage: { r: freeUsage.r, t: freeUsage.t, estimated: freeUsage.estimated },
-    plusLimits: { req: plus.req, tok: plus.tok, bud: plus.bud[per], inTok: plus.inTok, maxTok: plus.maxTok },
+    plusLimits: {
+      req: plus.req, tok: plus.tok, bud: plus.bud[per], inTok: plus.inTok, maxTok: plus.maxTok,
+      requestBudgetPercent: plus.requestBudgetPercent,
+    },
     plusUsage: { r: plusUsage.r, t: plusUsage.t, c: plusUsage.c, estimated: plusUsage.estimated },
     proLimits,
     proUsage: { r: proUsage.r, t: proUsage.t, estimated: proUsage.estimated },
