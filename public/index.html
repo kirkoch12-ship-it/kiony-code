@@ -116,6 +116,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .chat-history-row{display:flex;align-items:stretch;gap:6px;margin:6px 0}
 .chat-history-row button{min-height:44px}
 .chat-history-open{flex:1;min-width:0;text-align:left;overflow-wrap:anywhere}
+.chat-history-origin{display:block;color:#aaa;font-size:12px}
 .chat-history-pin{flex:none}
 .chat-history-pin[aria-pressed="true"]{color:#f5d47d;border-color:#8b7441}
 .chat-history-count{color:#aaa;font-size:13px}
@@ -628,8 +629,25 @@ const say = (cls, text, offer, selectedModel) => {
 };
 
 const cachedChats = new Map();
+const cloudChatIds = new Set();
 let cloudHistoryEnabled = false;
 let historyQueue = Promise.resolve();
+let historySaveNoticeId;
+
+const savedChatLimit = () => st.savedChats ?? (st.planName === 'Free' ? 3 : 100);
+
+function historyStorageText(chats = loadChats()) {
+  const limit = savedChatLimit();
+  if (!cloudHistoryEnabled) return `В этом браузере ${chats.length} · лимит ${limit}`;
+  const localCount = chats.filter(chat => !cloudChatIds.has(chat.id)).length;
+  return `В облаке ${cloudChatIds.size} из ${limit} · Только в этом браузере ${localCount}`;
+}
+
+function showHistorySaveNotice(id, message) {
+  if (historySaveNoticeId === id) return;
+  historySaveNoticeId = id;
+  say('hint', message);
+}
 
 function orderChats(chats) {
   const limit = st.pinnedChats ?? 1;
@@ -686,28 +704,43 @@ async function uploadChat(chat) {
     result = await upload(copy);
   }
   if (curId === result.chat.id) curRevision = result.chat.revision;
+  cloudChatIds.add(result.chat.id);
   cacheChat(result.chat);
   if (!chat.revision && chat.pinnedAt && !result.chat.pinnedAt) {
     say('hint', 'Чат синхронизирован. В облачной истории достигнут лимит закреплений.');
   }
 }
 
+async function refreshCloudHistory(enable = false) {
+  const remote = await call('/history', enable ? { action: 'enable' } : undefined);
+  cloudHistoryEnabled = remote.enabled;
+  cloudChatIds.clear();
+  if (!remote.enabled) return [];
+  const pending = loadChats().filter(chat => !chat.revision || chat.dirty);
+  const joined = new Map(remote.chats.map(chat => [chat.id, chat]));
+  for (const id of joined.keys()) cloudChatIds.add(id);
+  for (const chat of pending) {
+    const synced = joined.get(chat.id);
+    joined.set(chat.id, chat.revision && synced ? { ...chat, pinnedAt: synced.pinnedAt } : chat);
+  }
+  cacheChats([...joined.values()]);
+  return pending;
+}
+
 function syncHistory({ enable = false, upload = false } = {}) {
   return queueHistory(async () => {
-    const remote = await call('/history', enable ? { action: 'enable' } : undefined);
-    cloudHistoryEnabled = remote.enabled;
-    if (!remote.enabled) return;
-    const pending = loadChats().filter(chat => !chat.revision || chat.dirty);
-    const joined = new Map(remote.chats.map(chat => [chat.id, chat]));
-    for (const chat of pending) {
-      const synced = joined.get(chat.id);
-      joined.set(chat.id, chat.revision && synced ? { ...chat, pinnedAt: synced.pinnedAt } : chat);
-    }
-    cacheChats([...joined.values()]);
+    const pending = await refreshCloudHistory(enable);
     if (!upload) return;
     let uploadError;
     for (const chat of pending) {
-      try { await uploadChat(chat); } catch (error) { uploadError = error; }
+      if (!cloudChatIds.has(chat.id) && cloudChatIds.size >= savedChatLimit()) continue;
+      try { await uploadChat(chat); } catch (error) {
+        if (error.code === 'history_limit') {
+          await refreshCloudHistory();
+          break;
+        }
+        uploadError = error;
+      }
     }
     if (uploadError) throw uploadError;
   });
@@ -722,14 +755,17 @@ function saveChat() {
   return queueHistory(async () => {
     const saved = loadChats();
     const previous = saved.find(item => item.id === id);
-    const limit = st.savedChats ?? (st.planName === 'Free' ? 3 : 100);
-    if (saved.length > limit && !previous && !cloudHistoryEnabled) return;
+    const limit = savedChatLimit();
+    if (!previous && (saved.length > limit || cloudHistoryEnabled && saved.length >= limit)) {
+      showHistorySaveNotice(id, 'История заполнена. Новый чат доступен, пока он открыт. Чтобы сохранять новые чаты, можно освободить место командой /clear в старом чате.');
+      return;
+    }
     chat.pinnedAt = previous?.pinnedAt;
     const next = orderChats([chat, ...saved.filter(item => item.id !== id)]);
     const persisted = cacheChats(cloudHistoryEnabled ? next : next.slice(0, Math.max(limit, saved.length)));
-    if (cloudHistoryEnabled) {
+    if (cloudHistoryEnabled && (cloudChatIds.has(id) || cloudChatIds.size < limit)) {
       try { await uploadChat(chat); } catch (error) {
-        say('hint', error.message + (persisted ? ' Чат доступен в этом браузере.' : ' Чат доступен до перезагрузки страницы.'));
+        showHistorySaveNotice(id, error.message + (persisted ? ' Чат доступен в этом браузере.' : ' Чат доступен до перезагрузки страницы.'));
       }
     } else if (!persisted) say('hint', 'В браузере не хватило места для сохранения чата.');
   });
@@ -754,7 +790,7 @@ function setChatPinned(id, pinned) {
     const persisted = cacheChat(updated);
     if (chat.revision) return;
     const localNotice = persisted ? 'Закрепление доступно в этом браузере.' : 'Закрепление доступно до перезагрузки страницы.';
-    if (cloudHistoryEnabled) {
+    if (cloudHistoryEnabled && cloudChatIds.size < savedChatLimit()) {
       try { await uploadChat(updated); } catch (error) { return `${error.message} ${localNotice}`; }
     } else if (!persisted) return localNotice;
   });
@@ -766,12 +802,16 @@ function renderChatHistory(container, focusedId, message) {
   const status = el('div', 'msg hint', message);
   status.setAttribute('role', 'status');
   status.hidden = !message;
-  container.replaceChildren(el('div', 'chat-history-count', `Закреплено ${count} из ${st.pinnedChats ?? 1}`));
+  container.replaceChildren(el('div', 'chat-history-count', historyStorageText(chats)),
+    el('div', 'chat-history-count', `Закреплено ${count} из ${st.pinnedChats ?? 1}`));
   if (!chats.length) container.append(el('div', 'msg sys', 'Сохранённых чатов пока нет.'));
   chats.forEach((chat, index) => {
     const row = el('div', 'chat-history-row');
     const date = new Date(chat.t).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
     const open = el('button', 'g chat-history-open', `${index}. ${chat.title} · ${date}`);
+    if (cloudHistoryEnabled && !cloudChatIds.has(chat.id)) {
+      open.append(el('span', 'chat-history-origin', 'Только в этом браузере'));
+    }
     open.type = 'button';
     open.onclick = () => {
       const current = loadChats().find(item => item.id === chat.id);
@@ -806,6 +846,7 @@ function removeChat(id, revision) {
     const saved = loadChats().find(chat => chat.id === id);
     if (revision || saved?.revision) {
       await call('/history', { action: 'delete', id, revision });
+      cloudChatIds.delete(id);
     }
     cacheChats(loadChats().filter(chat => chat.id !== id));
   });
@@ -852,7 +893,7 @@ async function call(path, body) {
       localStorage.removeItem('kc_token');
       if ($('#auth').hidden) location.reload();
     }
-    throw Object.assign(new Error(j.error || 'Ошибка ' + r.status), { status: r.status, conflict: j.conflict });
+    throw Object.assign(new Error(j.error || 'Ошибка ' + r.status), { status: r.status, conflict: j.conflict, code: j.code });
   }
   return j;
 }
@@ -940,7 +981,7 @@ function openPlans() {
       title.append(el('strong', null, p.name), el('span', 'plan-price', `$${p.m}/мес · $${p.w}/нед`));
       details.append(title);
       if (Number.isInteger(p.savedChats)) {
-        details.append(el('div', 'plan-quota', `Сохранённые чаты · до ${p.savedChats} в этом браузере`));
+        details.append(el('div', 'plan-quota', `История чатов · до ${p.savedChats} чатов. Доступна синхронизация с облаком.`));
       }
       if (Number.isInteger(p.pinnedChats)) {
         details.append(el('div', 'plan-quota', `Закреплённые чаты · до ${p.pinnedChats}`));
@@ -1031,12 +1072,12 @@ function openSettings() {
     const b = el('button', 'tbtn', 'Выйти из аккаунта');
     b.onclick = () => { closeM(); logout().catch(error => say('err', error.message)); };
     const sync = el('button', 'tbtn', cloudHistoryEnabled ? 'Синхронизировать чаты' : 'Включить облачную историю');
-    const syncHint = el('div', 'hintp', 'Сохранённые и новые чаты будут доступны на устройствах с этим аккаунтом.');
+    const syncHint = el('div', 'hintp', cloudHistoryEnabled ? historyStorageText() : 'Синхронизированные чаты доступны на устройствах с этим аккаунтом.');
     sync.onclick = async () => {
       sync.disabled = true;
       try {
         await syncHistory({ enable: true, upload: true });
-        syncHint.textContent = 'Чаты синхронизированы.';
+        syncHint.textContent = historyStorageText();
       } catch (error) {
         syncHint.textContent = error.message;
       } finally {

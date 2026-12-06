@@ -558,12 +558,16 @@ await test('The allowance grows by plan across all four pools within the existin
     assert.equal(profile.reasoningAllowance, allowance);
     assert.deepEqual(profile.plans.map(p => p.reasoningAllowance), allowances);
     assert.deepEqual([profile.freeLimits.req, profile.plusLimits.req, profile.proLimits.req, profile.limits.req], [
-      [40, 35, 17, 20], [80, 50, 34, 60], [150, 80, 66, 120], [280, 120, 100, 230],
+      [40, 40, 17, 20], [80, 55, 34, 60], [150, 90, 66, 120], [280, 120, 100, 230],
     ][plan]);
     assert.deepEqual([profile.freeLimits.tok, profile.plusLimits.tok, profile.proLimits.tok, profile.limits.tok], [
-      [80000, 45000, 45000, 20000], [200000, 110000, 100000, 100000],
-      [400000, 220000, 200000, 200000], [750000, 380000, 390000, 500000],
+      [80000, 55000, 45000, 20000], [200000, 125000, 100000, 100000],
+      [400000, 250000, 200000, 200000], [750000, 380000, 390000, 500000],
     ][plan]);
+    assert.deepEqual([profile.plusLimits.inTok, profile.plusLimits.maxTok, profile.plusLimits.bud], [
+      [1000, 6144, 0.016], [2500, 8192, 0.04], [5000, 9728, 0.09], [10000, 10240, 0.2],
+    ][plan]);
+    assert.deepEqual(profile.plans.map(p => p.quotas.plus.bud.w), [0.016, 0.06, 0.15, 0.28]);
 
     assert.equal((await ask('flint-v1.1', 'medium')).charge.pool, 'free');
     assert.deepEqual(providerPayload.reasoning, { effort: 'medium' });
@@ -634,7 +638,7 @@ await test('A long Gemini Plus request leaves room to continue on Free and repor
     return (await api('job?id=' + response.body.jobId, { token: session })).body;
   };
   const initial = await profile();
-  assert.equal(initial.plusLimits.bud, 0.014);
+  assert.equal(initial.plusLimits.bud, 0.016);
   assert.equal(initial.plusLimits.requestBudgetPercent, 70);
   assert.deepEqual(initial.models.find(m => m.id === model).reasoningLevels, ['low', 'medium', 'high', 'max']);
   assert.equal(initial.models.find(m => m.id === model).reasoningDefault, 'low');
@@ -647,7 +651,7 @@ await test('A long Gemini Plus request leaves room to continue on Free and repor
     assert.equal(first.charge.reasoningTokens, 512);
     assert.equal(coarenaRequests.at(-1).reasoning_effort, 'low');
     assert.equal(first.generationCap, coarenaRequests.at(-1).max_tokens);
-    assert.ok(first.charge.cost > 0.009 && first.charge.cost <= 0.0098);
+    assert.ok(first.charge.cost > 0.01 && first.charge.cost <= 0.0112);
 
     const second = await ask([...messages, { role: 'assistant', content: first.reply },
       { role: 'user', content: 'Продолжи', continuation: true }], 'max');
@@ -911,6 +915,11 @@ await test('Chat pins use the current plan, preserve chat content, and enforce c
     assert.equal(chats.filter(chat => chat.pinnedAt).length, 1);
     assert.equal(chats.length, 3);
     assert.equal((await pin(chats.find(chat => !chat.pinnedAt).id, true)).status, 409);
+    const full = await callHistory({ action: 'save', chat: archived(1004) });
+    assert.equal(full.status, 409);
+    assert.equal(full.body.code, 'history_limit');
+    assert.equal(full.body.conflict, false);
+    assert.deepEqual((await callHistory()).body.chats, chats);
   } finally {
     await store.setJSON(userKey, original);
   }
