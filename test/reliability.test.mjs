@@ -10,6 +10,7 @@ const writes = [];
 let version = 0;
 let providerMode = 'reply';
 let providerPayload;
+const coarenaRequests = [];
 let providerWait;
 let providerStarted;
 let stream;
@@ -24,6 +25,7 @@ Object.assign(process.env, {
   VERCEL: '1', VERCEL_ENV: 'production', NETLIFY_SITE_ID: 'audit-site',
   NETLIFY_BLOBS_TOKEN: 'audit-storage', WORKOS_API_KEY: 'audit-workos',
   WORKOS_CLIENT_ID: 'audit-client', AI_GATEWAY_API_KEY: 'audit-gateway',
+  COARENA_URL: 'https://coarena.ai/api/v1', COARENA_KEY: 'audit-coarena',
   CODE_LIST: '{"RETRY":"2:m","SHARED":"1:w","NEWER":"3:m","LEGACY":"1:w"}',
 });
 for (const name of ['FIREBASE_API_KEY', 'FIREBASE_PROJECT_ID', 'RESEND_API_KEY', 'REGISTRATION_EMAIL_FROM']) delete process.env[name];
@@ -64,6 +66,13 @@ globalThis.fetch = async (input, options = {}) => {
     if (url.pathname.endsWith('/magic_auth')) return Response.json({});
     assert.equal(body.code, '123456');
     return Response.json({ user: { email, id: 'audit-user', email_verified: true } });
+  }
+  if (url.hostname === 'coarena.ai') {
+    assert.equal(url.pathname, '/api/v1/chat/completions');
+    const body = JSON.parse(options.body);
+    coarenaRequests.push(body);
+    return Response.json({ model: body.model, usage: { prompt_tokens: 350, completion_tokens: 12, total_tokens: 362 },
+      choices: [{ message: { content: 'На изображении бирюзовый квадрат.' }, finish_reason: 'stop' }] });
   }
   if (url.hostname === 'ai-gateway.vercel.sh') {
     if (url.pathname.endsWith('/models')) {
@@ -146,6 +155,37 @@ await test('The model catalog orders Free by capability and paid pools by output
     if (previousKey === undefined) delete process.env.MODELSCOPE_API_KEY;
     else process.env.MODELSCOPE_API_KEY = previousKey;
   }
+});
+
+await test('Coarena vision models accept the same inline image path and use the Plus quota', async () => {
+  const content = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKUlEQVR4nO3NMQ0AAAgDsElB6qSjgoOkSf9m2lMRCAQCgUAgEAgEX4IFJViAPf9cmWUAAAAASUVORK5CYII=';
+  const attachment = { type: 'image', name: 'square.png', content };
+  const messages = [{ role: 'user', content: 'Какой цвет на картинке?' }];
+  const { models } = (await api('me', { token })).body;
+  assert.deepEqual(models.filter(model => model.plus && model.vision).map(model => model.id), ['gpt-6-luna', 'gemini-3-8-flash']);
+
+  for (const model of ['gpt-6-luna', 'gemini-3-8-flash']) {
+    const response = await api('chat', { token, body: { model, messages, attachment } });
+    assert.equal(response.status, 200);
+    await background.at(-1);
+    const job = (await api('job?id=' + response.body.jobId, { token })).body;
+    assert.equal(job.status, 'done');
+    assert.equal(job.charge.pool, 'plus');
+    assert.equal(job.charge.tokens, 362);
+    const upstream = coarenaRequests.at(-1);
+    assert.equal(upstream.model, model);
+    assert.deepEqual(upstream.messages.at(-1).content, [
+      { type: 'text', text: messages[0].content },
+      { type: 'image_url', image_url: { url: content } },
+    ]);
+  }
+
+  const rejected = await api('chat', { token, body: { model: 'ergo-1-0', messages, attachment } });
+  await background.at(-1);
+  const error = (await api('job?id=' + rejected.body.jobId, { token })).body;
+  assert.equal(error.status, 'error');
+  assert.match(error.error, /не принимает картинки/);
+  assert.equal(coarenaRequests.length, 2);
 });
 
 await test('Chat progresses pending to done and settles the Free pool with the reported token count', async () => {
