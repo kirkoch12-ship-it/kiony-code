@@ -2,6 +2,8 @@ import { MODELS } from '../../lib/models.mjs';
 import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PLANS, effective } from '../../lib/plans.mjs';
 import { dailyUsageKeys, reserveQuota, settleQuota } from '../../lib/quota.mjs';
 import { db } from '../../lib/store.mjs';
+import { sessionEmail, validToken } from '../../lib/sessions.mjs';
+import { claimChatJob, fetchForChatJob, finishChatJob, markChatDispatched } from '../../lib/chat-jobs.mjs';
 
 const PROVIDERS = {
   modelscope: { base: () => 'https://api-inference.modelscope.ai/v1', key: () => process.env.MODELSCOPE_API_KEY?.trim() },
@@ -127,31 +129,31 @@ function coarenaSubstitution(response, result, requestedModel) {
   return { name: model?.name || id, model, reason };
 }
 
-async function claimJob(store, key, email) {
-  const entry = await store.getWithMetadata(key, { type: 'json', consistency: 'strong' });
-  const job = entry?.data;
-  if (!job || job.email !== email || job.status !== 'pending' || job.started) return false;
-  if (!entry.etag) throw new Error('Не удалось проверить версию задачи');
-  return (await store.setJSON(key, { ...job, started: true }, { onlyIfMatch: entry.etag })).modified;
-}
-
 export default async (req) => {
   const { jobId, token, model, messages, reasoning, attachment } = await req.json();
-  const email = token ? await db().get(`s:${token}`) : null;
+  const email = validToken(token) ? await sessionEmail(db(), token) : null;
   if (email) await runChat({ jobId, email, model, messages, reasoning, attachment });
 };
 
 export async function runChat({ jobId, email, model, messages, reasoning, attachment }) {
   const store = db();
   const jobKey = `job:${jobId}`;
-  if (!await claimJob(store, jobKey, email)) return;
-  const put = result => store.setJSON(jobKey, { email, ...result });
-  let charge;
+  if (!await claimChatJob(store, jobKey, email)) return;
+  const put = result => finishChatJob(store, jobKey, email, result);
+  let quotaKey, pool, charge, dispatched = false;
+  const settle = async usage => {
+    const settled = await settleQuota(store, quotaKey, jobId, usage);
+    if (!settled) return null;
+    charge = { pool: pool || 'other', requests: settled.requests, tokens: settled.tokens, cost: settled.cost,
+      ...(settled.reserved && { reserved: true }) };
+    quotaKey = undefined;
+    return settled;
+  };
   try {
     const selected = typeof model === 'string' && Object.hasOwn(MODELS, model) ? MODELS[model] : undefined;
     if (!selected) throw new Error('Такой модели нет');
     const { plan: tier, per: period } = effective(await store.get(`u:${email}`, { type: 'json' }));
-    const pool = selected.free ? 'free' : selected.plus ? 'plus' : false;
+    pool = selected.free ? 'free' : selected.plus ? 'plus' : false;
     const keys = dailyUsageKeys(email, pool);
     const plan = selected.free
       ? { ...FREE_MODEL_LIMITS[tier], bud: { m: 0, w: 0 }, name: PLANS[tier].name }
@@ -182,6 +184,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const requestedModel = selected.upstream || model;
     if (selected.free && selected.provider === 'gateway') await checkFreePricing(base, requestedModel);
     const rates = ratesFor(selected, inputTokens);
+    quotaKey = keys.current;
     const reservation = await reserveQuota(store, keys, {
       jobId, modelId: model, model: { name: selected.name, input: rates.input, output: rates.output },
       plan, period, cap, inputTokens,
@@ -198,13 +201,17 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const effort = selected.reasoningLevels?.includes(reasoning) ? reasoning : selected.reasoningEffort;
     if (effort === 'on' || effort === 'off') body.reasoning = { enabled: effort === 'on' };
     else if (effort) body.reasoning = { effort };
-    const response = await fetch(base.replace(/\/+$/, '') + '/chat/completions', {
+    if (!await markChatDispatched(store, jobKey, email)) {
+      await settle({ rejected: true });
+      await put({ status: 'cancelled', charge });
+      return;
+    }
+    dispatched = true;
+    const { response, result } = await fetchForChatJob(store, jobKey, base.replace(/\/+$/, '') + '/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(150000),
     });
-    const result = await response.json().catch(() => ({}));
     const substitution = selected.provider === 'coarena' ? coarenaSubstitution(response, result, requestedModel) : null;
     const usage = reportedUsage(result?.usage, substitution ? substitution.model : selected);
     const providerError = result?.error?.message;
@@ -215,9 +222,8 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const noUsage = usage.tokens === undefined && usage.inputTokens === undefined && usage.outputTokens === undefined;
     const imageRejected = attached?.type === 'image' && (response.status === 400 || response.status === 422);
     const rejected = (REJECTION_STATUSES.has(response.status) || imageRejected || unavailable) && noUsage;
-    const settled = await settleQuota(store, keys.current, jobId, { ...usage, rejected });
+    const settled = await settle({ ...usage, rejected });
     if (!settled) throw new Error('Не удалось подтвердить дневной расход');
-    charge = { pool: pool || 'other', requests: settled.requests, tokens: settled.tokens, cost: settled.cost };
     if (settled.exceeded) throw new Error('Провайдер превысил выделенный лимит. Ответ остановлен');
     if (unavailable || !response.ok || result?.error) {
       if (/at capacity|overloaded/i.test(String(providerError)) || response.status === 503) {
@@ -244,6 +250,15 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     }
     await put({ status: 'done', reply, limit, reasoningText, charge });
   } catch (error) {
-    await put({ status: 'error', error: error.message, charge });
+    if (quotaKey) {
+      try {
+        await settle({ rejected: !dispatched });
+      } catch (settlementError) {
+        console.error('Kiony Code quota settlement:', settlementError.name);
+      }
+    }
+    const message = error.name === 'TimeoutError' ? 'Провайдер не ответил вовремя.'
+      : error.name === 'TypeError' && dispatched ? 'Связь с провайдером прервалась.' : error.message;
+    await put({ status: 'error', error: message, charge });
   }
 }

@@ -5,6 +5,10 @@ import { reserveEmail, verifyRegistration } from '../../lib/email-verification.m
 import { googleAuthConfig, verifiedGoogleAccount } from '../../lib/google-auth.mjs';
 import { dailyUsage } from '../../lib/quota.mjs';
 import { db, StorageConfigurationError } from '../../lib/store.mjs';
+import { createSession, revokeSession, sessionEmail } from '../../lib/sessions.mjs';
+import { redeemCode } from '../../lib/redemption.mjs';
+import { cancelChatJob, finishChatJob, getChatJob } from '../../lib/chat-jobs.mjs';
+import { chatHistory } from '../../lib/history.mjs';
 
 export const config = { path: '/api/*' };
 
@@ -15,19 +19,21 @@ const orderedModels = Object.entries(MODELS).sort(([, a], [, b]) =>
 );
 const hashPw = (pw, salt) => crypto.scryptSync(pw, salt, 32).toString('hex');
 const loadUser = email => db().get(`u:${email}`, { type: 'json' });
-const saveUser = (email, u) => db().setJSON(`u:${email}`, u);
 
-const tokenOf = req => (req.headers.get('authorization') || '').replace(/^Bearer /, '');
+const tokenOf = req => /^Bearer ([a-f0-9]{48})$/.exec(req.headers.get('authorization') || '')?.[1];
 async function userOf(req) {
   const token = tokenOf(req);
-  if (!token) return null;
-  return db().get(`s:${token}`);
+  return token ? sessionEmail(db(), token) : null;
 }
 
 async function startSession(email) {
-  const token = crypto.randomBytes(24).toString('hex');
-  await db().set(`s:${token}`, email);
-  return json(200, { token, email });
+  return json(200, { token: await createSession(db(), email), email });
+}
+
+async function logout(req) {
+  const token = tokenOf(req);
+  if (token) await revokeSession(db(), token);
+  return json(200, { signedOut: true });
 }
 
 async function googleAuth(req) {
@@ -253,40 +259,50 @@ async function chatStart(req, startChat) {
   try {
     await startChat(req, { jobId, email, model, messages, reasoning, attachment });
   } catch {
-    await db().setJSON(`job:${jobId}`, { email, status: 'error', error: 'Не удалось запустить обработку запроса' });
+    await finishChatJob(db(), `job:${jobId}`, email, { status: 'error', error: 'Не удалось запустить обработку запроса' });
   }
   return json(200, { jobId });
 }
 
-// Проверка готовности ответа
-async function job(req) {
+async function job(req, cancel = false) {
   const email = await userOf(req);
   if (!email) return json(401, { error: 'Нужен вход' });
   const id = new URL(req.url).searchParams.get('id') || '';
-  const j = await db().get(`job:${id}`, { type: 'json' });
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) return json(404, { error: 'Нет такого ответа' });
+  const store = db();
+  const key = `job:${id}`;
+  const j = cancel ? await cancelChatJob(store, key, email) : await getChatJob(store, key);
   if (!j || j.email !== email) return json(404, { error: 'Нет такого ответа' });
-  return json(200, { status: j.status, reply: j.reply, reasoningText: j.reasoningText, charge: j.charge, error: j.error, limit: j.limit });
+  return json(200, { status: j.status, cancelRequested: j.cancelRequested, reply: j.reply,
+    reasoningText: j.reasoningText, charge: j.charge, error: j.error, limit: j.limit });
 }
 
-// CODE_LIST задаётся на сервере в формате {"КОД":"1:m"}.
 async function code(req) {
   const email = await userOf(req);
   if (!email) return json(401, { error: 'Нужен вход' });
   const { code: raw } = await req.json();
-  const c = String(raw || '').trim().toUpperCase();
-  let list;
-  try { list = JSON.parse(process.env.CODE_LIST || '{}'); } catch { return json(500, { error: 'Не настроен CODE_LIST' }); }
-  if (!Object.prototype.hasOwnProperty.call(list, c)) return json(404, { error: 'Такого кода нет' });
-  if (await db().get(`code:${c}`)) return json(409, { error: 'Код уже использован' });
+  const c = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  if (!c || c.length > 128 || /[\x00-\x1f\x7f]/.test(c)) return json(400, { error: 'Введи код активации.' });
+  try {
+    const { status, ...body } = await redeemCode(db(), email, c, process.env.CODE_LIST);
+    return json(status, body);
+  } catch (error) {
+    if (error instanceof StorageConfigurationError) throw error;
+    console.error('Kiony Code redemption:', error.name);
+    return json(503, { error: 'Не удалось завершить активацию. Повтори с тем же кодом.' });
+  }
+}
 
-  await db().set(`code:${c}`, email);
-  const [tier, per] = list[c].split(':');
-  const user = (await loadUser(email)) || {};
-  user.plan = Number(tier);
-  user.per = per;
-  user.until = Date.now() + (per === 'w' ? 7 : 30) * 864e5;
-  await saveUser(email, user);
-  return json(200, { plan: PLANS[user.plan].name, per, until: user.until });
+async function history(req) {
+  const email = await userOf(req);
+  if (!email) return json(401, { error: 'Нужен вход' });
+  const operation = req.method === 'POST' ? await req.json().catch(() => null) : undefined;
+  if (req.method === 'POST' && (!operation || typeof operation !== 'object')) {
+    return json(400, { error: 'Некорректная операция с историей.' });
+  }
+  const { plan } = effective(await loadUser(email));
+  const { status, body } = await chatHistory(db(), email, PLANS[plan].savedChats, operation);
+  return json(status, body);
 }
 
 export async function handleApi(req, path, startChat = startNetlifyChat) {
@@ -300,9 +316,12 @@ export async function handleApi(req, path, startChat = startNetlifyChat) {
     if (path === '/api/auth/workos' && req.method === 'POST') return await workosAuth(req);
     if (path === '/api/auth/google' && req.method === 'POST') return await googleAuth(req);
     if (path === '/api/auth') return await auth(req);
+    if (path === '/api/logout' && req.method === 'POST') return await logout(req);
+    if (path === '/api/history' && ['GET', 'POST'].includes(req.method)) return await history(req);
     if (path === '/api/me') return await me(req);
     if (path === '/api/chat') return await chatStart(req, startChat);
     if (path === '/api/job') return await job(req);
+    if (path === '/api/job/cancel' && req.method === 'POST') return await job(req, true);
     if (path === '/api/code') return await code(req);
     return json(404, { error: 'Нет такого адреса' });
   } catch (e) {

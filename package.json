@@ -2,6 +2,9 @@
   "name": "kiony-code",
   "private": true,
   "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
   "dependencies": {
     "@netlify/blobs": "^11.1.12",
     "@vercel/functions": "^3.12.0"

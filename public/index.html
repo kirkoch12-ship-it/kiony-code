@@ -115,6 +115,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .msg.sys{color:#8a8a8a}
 .msg.err{color:#f87171}
 .msg.hint{color:#e0a458;font-size:13px}
+#stopLine{display:block;padding:4px 0;background:transparent;text-align:left}
 .msg.limit-warning{display:flex;align-items:flex-start;gap:8px;padding:9px 10px;border:1px solid #84651f;border-radius:8px;background:#342a13;color:#ffe29a;font-size:13px}
 .limit-warning-content{min-width:0}
 .limit-warning-content strong{display:block;margin-bottom:4px}
@@ -329,8 +330,8 @@ const CMDS = [
   ['/help', 'помощь'], ['/logout', 'выйти'],
 ];
 let token = localStorage.getItem('kc_token') || '';
-let st = null, model = '', hist = [], busy = false, stopReq = false;
-let curId = null;
+let st = null, model = '', hist = [], busy = false, activeRun = null;
+let curId = null, curRevision;
 let logLines = [];
 
 const el = (t, c, x) => { const e = document.createElement(t); if (c) e.className = c; if (x != null) e.textContent = x; return e; };
@@ -514,8 +515,9 @@ function replyCharge(charge) {
   const labels = { free: 'Модели Free', plus: 'Модели Plus', other: 'Остальные модели' };
   const tokens = charge.tokens.toLocaleString('ru-RU');
   const cost = charge.cost.toFixed(9).replace(/\.?0+$/, '');
+  const label = charge.reserved ? 'Расход с учётом резерва' : 'Расход за запрос';
   return el('div', 'reply-charge quota-' + charge.pool,
-    `Расход за запрос · ${labels[charge.pool]} · запросы ${charge.requests} · токены ${tokens} · $${cost}`);
+    `${label} · ${labels[charge.pool]} · запросы ${charge.requests} · токены ${tokens} · $${cost}`);
 }
 
 function drawLine(m) {
@@ -539,7 +541,12 @@ function drawLine(m) {
     }
     d.replaceChildren(icon, content);
   }
-  if (m.img) d.innerHTML = `<img class="gen" alt="" src="${m.img}">`;
+  if (m.img) {
+    const image = el('img', 'gen');
+    image.alt = '';
+    image.src = m.img;
+    d.append(image);
+  }
   else if (m.cls === 'bot' && m.text) {
     renderReplyCode(d, m);
     addReplyDownloads(d, m);
@@ -563,30 +570,113 @@ const say = (cls, text, offer, selectedModel) => {
   drawLine(line); $('#log').scrollTop = 1e9;
 };
 
-// Сохранённые чаты в браузере, отдельно для каждого аккаунта.
+const cachedChats = new Map();
+let cloudHistoryEnabled = false;
+let historyQueue = Promise.resolve();
+
 function loadChats() {
   if (!st) return [];
-  try { return JSON.parse(localStorage.getItem('kc_chats_' + st.email) || '[]'); } catch (e) { return []; }
-}
-function saveChat() {
-  if (!st) return;
-  const saved = loadChats();
-  const limit = st.savedChats ?? (st.planName === 'Free' ? 3 : 100);
-  // Keep older chats when a plan's limit drops.
-  if (saved.length > limit && !saved.some(c => c.id === curId)) return;
-  const list = saved.filter(c => c.id !== curId);
-  if (hist.length) {
-    if (!curId) curId = Date.now();
-    const first = hist.find(h => h.role === 'user');
-    list.push({ id: curId, title: first ? first.content.slice(0, 40) : 'Чат', msgs: hist, t: Date.now() });
+  if (!cachedChats.has(st.email)) {
+    let chats;
+    try { chats = JSON.parse(localStorage.getItem('kc_chats_' + st.email) || '[]'); } catch {}
+    cachedChats.set(st.email, Array.isArray(chats) ? chats : []);
   }
-  list.sort((a, b) => b.t - a.t);
-  try { localStorage.setItem('kc_chats_' + st.email, JSON.stringify(list.slice(0, Math.max(limit, saved.length)))); } catch (e) {}
+  return cachedChats.get(st.email);
 }
+
+function cacheChats(chats) {
+  const ordered = chats.slice().sort((a, b) => b.t - a.t);
+  cachedChats.set(st.email, ordered);
+  try {
+    localStorage.setItem('kc_chats_' + st.email, JSON.stringify(ordered));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function queueHistory(work) {
+  const task = historyQueue.then(work);
+  historyQueue = task.catch(() => {});
+  return task;
+}
+
+function cacheChat(chat, previousId = chat.id) {
+  return cacheChats([chat, ...loadChats().filter(item => item.id !== previousId)]);
+}
+
+async function uploadChat(chat) {
+  const upload = item => call('/history', {
+    action: 'save', revision: item.revision, chat: { id: item.id, title: item.title, msgs: item.msgs, t: item.t },
+  });
+  let result;
+  try {
+    result = await upload(chat);
+  } catch (error) {
+    if (!error.conflict) throw error;
+    const copy = { ...chat, id: crypto.randomUUID(), revision: undefined, dirty: true };
+    if (curId === chat.id) { curId = copy.id; curRevision = undefined; }
+    cacheChat(copy, chat.id);
+    say('hint', 'Чат изменился на другом устройстве. Твои изменения сохранены отдельной копией.');
+    result = await upload(copy);
+  }
+  if (curId === result.chat.id) curRevision = result.chat.revision;
+  cacheChat(result.chat);
+}
+
+function syncHistory({ enable = false, upload = false } = {}) {
+  return queueHistory(async () => {
+    const remote = await call('/history', enable ? { action: 'enable' } : undefined);
+    cloudHistoryEnabled = remote.enabled;
+    if (!remote.enabled) return;
+    const pending = loadChats().filter(chat => !chat.revision || chat.dirty);
+    const joined = new Map(remote.chats.map(chat => [chat.id, chat]));
+    for (const chat of pending) joined.set(chat.id, chat);
+    cacheChats([...joined.values()]);
+    if (!upload) return;
+    let uploadError;
+    for (const chat of pending) {
+      try { await uploadChat(chat); } catch (error) { uploadError = error; }
+    }
+    if (uploadError) throw uploadError;
+  });
+}
+
+function saveChat() {
+  if (!st || !hist.length) return Promise.resolve();
+  const id = curId ??= crypto.randomUUID();
+  const messages = hist.slice();
+  const first = messages.find(turn => turn.role === 'user');
+  const chat = { id, title: first ? first.content.slice(0, 40) : 'Чат', msgs: messages, t: Date.now(), revision: curRevision, dirty: true };
+  return queueHistory(async () => {
+    const saved = loadChats();
+    const previous = saved.find(item => item.id === id);
+    const limit = st.savedChats ?? (st.planName === 'Free' ? 3 : 100);
+    if (saved.length > limit && !previous && !cloudHistoryEnabled) return;
+    const next = [chat, ...saved.filter(item => item.id !== id)];
+    const persisted = cacheChats(cloudHistoryEnabled ? next : next.slice(0, Math.max(limit, saved.length)));
+    if (cloudHistoryEnabled) {
+      try { await uploadChat(chat); } catch (error) {
+        say('hint', error.message + (persisted ? ' Чат доступен в этом браузере.' : ' Чат доступен до перезагрузки страницы.'));
+      }
+    } else if (!persisted) say('hint', 'В браузере не хватило места для сохранения чата.');
+  });
+}
+
+function removeChat(id, revision) {
+  return queueHistory(async () => {
+    const saved = loadChats().find(chat => chat.id === id);
+    if (revision || saved?.revision) {
+      await call('/history', { action: 'delete', id, revision });
+    }
+    cacheChats(loadChats().filter(chat => chat.id !== id));
+  });
+}
+
 function openChat(x) {
-  stopReq = true;
+  stopGeneration();
   setAttachment(undefined);
-  hist = x.msgs.slice(); curId = x.id;
+  hist = x.msgs.slice(); curId = x.id; curRevision = x.revision;
   logLines = hist.map(h => h.img
     ? { cls: 'bot', img: h.img }
     : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content, attachmentName: h.attachmentName, attachmentPhoto: h.attachmentPhoto, editName: h.editName, limit: h.limit, fileText: h.fileText, reasoningText: h.reasoningText, charge: h.charge });
@@ -608,7 +698,14 @@ async function call(path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || 'Ошибка ' + r.status);
+  if (!r.ok) {
+    if (r.status === 401 && token && !path.startsWith('/auth')) {
+      token = '';
+      localStorage.removeItem('kc_token');
+      if ($('#auth').hidden) location.reload();
+    }
+    throw Object.assign(new Error(j.error || 'Ошибка ' + r.status), { status: r.status, conflict: j.conflict });
+  }
   return j;
 }
 
@@ -629,13 +726,13 @@ function renderHead() {
     el('span', selected ? 'model-accent tier-' + modelTier(selected) : null, modelName));
 }
 
-function clearChat() {
+async function clearChat() {
   setAttachment(undefined);
-  stopReq = true;
-  hist = [];
-  saveChat();
-  curId = null; logLines = [];
+  stopGeneration();
+  const id = curId, revision = curRevision;
+  hist = []; curId = null; curRevision = undefined; logLines = [];
   draw();
+  if (id !== null) await removeChat(id, revision);
   say('sys', 'Чат очищен.');
 }
 
@@ -769,10 +866,24 @@ function openSettings() {
     petRow.append(pets);
     box.append(petRow);
     const a = el('button', 'tbtn', 'Очистить чат');
-    a.onclick = () => { closeM(); clearChat(); };
+    a.onclick = () => { closeM(); clearChat().catch(error => say('err', error.message)); };
     const b = el('button', 'tbtn', 'Выйти из аккаунта');
-    b.onclick = () => { closeM(); logout(); };
-    box.append(a, b);
+    b.onclick = () => { closeM(); logout().catch(error => say('err', error.message)); };
+    const sync = el('button', 'tbtn', cloudHistoryEnabled ? 'Синхронизировать чаты' : 'Включить облачную историю');
+    const syncHint = el('div', 'hintp', 'Сохранённые и новые чаты будут доступны на устройствах с этим аккаунтом.');
+    sync.onclick = async () => {
+      sync.disabled = true;
+      try {
+        await syncHistory({ enable: true, upload: true });
+        syncHint.textContent = 'Чаты синхронизированы.';
+      } catch (error) {
+        syncHint.textContent = error.message;
+      } finally {
+        sync.textContent = cloudHistoryEnabled ? 'Синхронизировать чаты' : 'Включить облачную историю';
+        sync.disabled = false;
+      }
+    };
+    box.append(a, b, sync, syncHint);
     if (st.ownerPanel) {
       const accounts = el('button', 'tbtn', 'Аккаунты и расход за сегодня');
       accounts.onclick = openOwnerAccounts;
@@ -782,7 +893,8 @@ function openSettings() {
   });
 }
 
-function logout() {
+async function logout() {
+  await call('/logout', {});
   localStorage.removeItem('kc_token');
   location.reload();
 }
@@ -879,6 +991,7 @@ async function enter() {
   renderHead();
   if (!$('#log').childElementCount) say('sys', 'Добро пожаловать в Kiony Code. Напиши запрос или / для команд.');
   $('#in').focus();
+  syncHistory().catch(() => {});
 }
 
 let authMode = '';
@@ -1009,6 +1122,7 @@ async function command(line) {
     return enter();
   }
   if (c === '/history') {
+    try { await syncHistory(); } catch { say('hint', 'Облачная история недоступна. Показаны чаты из этого браузера.'); }
     const list = loadChats();
     if (!list.length) return say('sys', 'Сохранённых чатов пока нет.');
     list.forEach((x, i) => say('sys', `${i}. ${x.title} · ${new Date(x.t).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`));
@@ -1020,9 +1134,9 @@ async function command(line) {
     return openChat(x);
   }
   if (c === '/new') {
-    saveChat();
-    stopReq = true;
-    hist = []; curId = null; logLines = [];
+    stopGeneration();
+    setAttachment(undefined);
+    hist = []; curId = null; curRevision = undefined; logLines = [];
     draw();
     return say('sys', 'Новый чат.');
   }
@@ -1056,6 +1170,13 @@ function showLimitErrorHelp(message) {
   else if (/^(Дневной лимит приостановлен|Провайдер превысил выделенный лимит)/.test(message)) showLimitWarning('Расход провайдера вышел за выделенный лимит. Дождись обновления дневных лимитов.');
 }
 
+function stopGeneration() {
+  if (!activeRun || activeRun.finished) return;
+  activeRun.cancelRequested = true;
+  activeRun.stopLine.textContent = '■ Останавливаю…';
+  activeRun.stopLine.disabled = true;
+}
+
 async function run(text) {
   const selected = st.models.find(m => m.id === model && m.cap);
   if (!selected) return say('err', 'Модель недоступна на твоём плане. Выбери другую: /models');
@@ -1078,25 +1199,45 @@ async function run(text) {
   $('#log').appendChild(sp);
   $('#log').scrollTop = 1e9;
   const tick = setInterval(() => { sp.textContent = `✻ Думаю… ${((Date.now() - t0) / 1000).toFixed(1)} с`; }, 150);
+  const stopLine = el('button', 'msg hint', '■ Остановить');
+  stopLine.id = 'stopLine';
+  stopLine.type = 'button';
+  stopLine.onclick = stopGeneration;
+  $('#log').appendChild(stopLine);
+  const currentRun = { stopLine, cancelRequested: false, finished: false };
+  activeRun = currentRun;
   try {
-    // Ответ готовится в фоне: сначала получаем номер задачи, потом ждём результат
-    stopReq = false;
-    const stopLine = el('div', 'msg hint', '■ Остановить');
-    stopLine.id = 'stopLine';
-    stopLine.style.cursor = 'pointer';
-    stopLine.onclick = () => { stopReq = true; };
-    $('#log').appendChild(stopLine);
     const level = preferredReasoning(selected);
     const { jobId } = await call('/chat', { model, messages: hist.slice(-16).map(({ role, content, continuation, fileText }, index, turns) => ({ role, content: index === turns.length - 1 ? content : (fileText || content).slice(0, 120000), continuation })), attachment, reasoning: level === 'auto' ? undefined : level });
+    const query = '?id=' + encodeURIComponent(jobId);
     let res;
     for (;;) {
-      await sleep(1500);
-      if (stopReq) throw new Error('остановлено');
-      res = await call('/job?id=' + encodeURIComponent(jobId));
+      if (!currentRun.cancelRequested || res?.cancelRequested) await sleep(1500);
+      const cancelling = currentRun.cancelRequested && !res?.cancelRequested;
+      try {
+        res = cancelling ? await call('/job/cancel' + query, {}) : await call('/job' + query);
+      } catch (error) {
+        if (!cancelling || error.status === 401 || Date.now() - t0 > 170000) throw error;
+        await sleep(1500);
+        continue;
+      }
       if (res.status !== 'pending') break;
-      if (Date.now() - t0 > 170000) throw new Error('истекло время ожидания ответа. Выбери другую модель: /models');
+      if (Date.now() - t0 > 170000) throw new Error('Истекло время ожидания ответа. Выбери другую модель: /models');
     }
-    if (stopReq || hist !== requestHistory) throw new Error('остановлено');
+    currentRun.finished = true;
+    clearInterval(tick);
+    sp.remove();
+    stopLine.remove();
+    if (hist !== requestHistory) return;
+    if (res.status === 'cancelled') {
+      requestHistory.pop();
+      if (res.charge) {
+        const line = { cls: 'sys', text: 'Генерация остановлена.', charge: res.charge };
+        logLines.push(line);
+        drawLine(line);
+      } else say('sys', 'Генерация остановлена.');
+      return;
+    }
     if (res.status === 'error') {
       if (res.reasoningText || res.charge) {
         const line = { cls: 'sys', text: '', reasoningText: res.reasoningText, charge: res.charge };
@@ -1121,7 +1262,6 @@ async function run(text) {
       }
     }
     hist.push({ role: 'assistant', content: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge });
-    saveChat();
     sp.remove();
     const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge };
     logLines.push(replyLine);
@@ -1130,19 +1270,19 @@ async function run(text) {
     if (res.limit === 'tokens') showLimitWarning('Ответ остановлен на доступном остатке токенов на сегодня. ' + dailyLimitHelp, 'tokens');
     if (res.limit === 'budget') showLimitWarning('Ответ остановлен на доступном денежном остатке на сегодня. ' + dailyLimitHelp, 'budget');
     if (res.limit === 'response') showLimitWarning('Достигнут предел длины ответа. Попроси продолжить с места остановки.', 'response');
+    await saveChat();
   } catch (e) {
-    requestHistory.pop();
-    if (hist === requestHistory) saveChat();
-    sp.remove();
-    if (e.message === 'остановлено') say('sys', 'Остановлено. Можно писать дальше.');
-    else {
+    if (!currentRun.finished || requestHistory.at(-1)?.role === 'user') requestHistory.pop();
+    if (hist === requestHistory) {
       say('err', 'Ошибка: ' + e.message);
       showLimitErrorHelp(e.message);
       if (/endpoint|unavailable|closed|недоступ|время ожидания/i.test(e.message)) say('hint', 'Можно выбрать другую модель: /models');
     }
   } finally {
     clearInterval(tick);
-    document.getElementById('stopLine')?.remove();
+    sp.remove();
+    stopLine.remove();
+    activeRun = null;
     try {
       st = await call('/me');
       renderHead();
@@ -1153,7 +1293,7 @@ async function run(text) {
 }
 
 $('#mask').onclick = e => { if (e.target.id === 'mask') closeM(); };
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && busy) stopReq = true; });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') stopGeneration(); });
 $('#choose-register').onclick = () => chooseAuth('register');
 $('#choose-login').onclick = () => chooseAuth('login');
 $('#auth-back').onclick = () => chooseAuth('');
@@ -1278,7 +1418,7 @@ $('#in').addEventListener('keydown', e => {
 });
 
 call('/auth/config').then(config => { authConfig = config; renderAuth(); }).catch(() => {});
-if (token) enter().catch(() => { token = ''; localStorage.removeItem('kc_token'); });
+if (token) enter().catch(error => { if (error.status !== 401) showAuthStatus(error.message); });
 </script>
 </body>
 </html>

@@ -1,0 +1,276 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+const email = 'audit-user@example.test';
+const records = new Map();
+const background = [];
+const writes = [];
+let version = 0;
+let providerMode = 'reply';
+let providerPayload;
+let providerWait;
+let providerStarted;
+let providerCalls = 0;
+let catalogWait;
+let catalogStarted;
+let blockedProfile;
+const otherEmail = 'another-user@example.test';
+const otherToken = 'a'.repeat(48);
+
+Object.assign(process.env, {
+  VERCEL: '1', VERCEL_ENV: 'production', NETLIFY_SITE_ID: 'audit-site',
+  NETLIFY_BLOBS_TOKEN: 'audit-storage', WORKOS_API_KEY: 'audit-workos',
+  WORKOS_CLIENT_ID: 'audit-client', AI_GATEWAY_API_KEY: 'audit-gateway',
+  CODE_LIST: '{"RETRY":"2:m","SHARED":"1:w","NEWER":"3:m","LEGACY":"1:w"}',
+});
+for (const name of ['FIREBASE_API_KEY', 'FIREBASE_PROJECT_ID', 'RESEND_API_KEY', 'REGISTRATION_EMAIL_FROM']) delete process.env[name];
+
+globalThis[Symbol.for('@vercel/request-context')] = { get: () => ({ waitUntil: promise => background.push(promise) }) };
+globalThis.fetch = async (input, options = {}) => {
+  const url = new URL(input);
+  const method = (options.method ?? 'GET').toUpperCase();
+  if (url.hostname === 'api.netlify.com') {
+    const prefix = '/api/v1/blobs/audit-site/site:kiony-code/';
+    assert.ok(url.pathname.startsWith(prefix));
+    const key = url.pathname.slice(prefix.length);
+    if (method === 'DELETE') {
+      records.delete(decodeURIComponent(key));
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({ url: 'https://audit-blobs.example.test/' + key });
+  }
+  if (url.hostname === 'audit-blobs.example.test') {
+    const key = decodeURIComponent(url.pathname.slice(1));
+    const record = records.get(key);
+    if (method === 'GET') return record ? new Response(record.body, { headers: { etag: record.etag } }) : new Response(null, { status: 404 });
+    assert.equal(method, 'PUT');
+    if (key === blockedProfile) return Response.json({ message: 'simulated write failure' }, { status: 400 });
+    const headers = new Headers(options.headers);
+    if ((headers.get('if-match') && headers.get('if-match') !== record?.etag) || (headers.get('if-none-match') === '*' && record)) {
+      return new Response(null, { status: 412 });
+    }
+    const etag = 'revision-' + ++version;
+    records.set(key, { body: options.body, etag });
+    writes.push(key);
+    return new Response(null, { headers: { etag } });
+  }
+  if (url.hostname === 'api.workos.com') {
+    assert.equal(method, 'POST');
+    const body = JSON.parse(options.body);
+    assert.equal(body.email, email);
+    if (url.pathname.endsWith('/magic_auth')) return Response.json({});
+    assert.equal(body.code, '123456');
+    return Response.json({ user: { email, id: 'audit-user', email_verified: true } });
+  }
+  if (url.hostname === 'ai-gateway.vercel.sh') {
+    if (url.pathname.endsWith('/models')) {
+      catalogStarted?.();
+      if (catalogWait) await catalogWait;
+      return Response.json({ data: [{ id: 'recursive/flint-v1.1', pricing: { input: '0', output: '0.0' } }] });
+    }
+    assert.equal(url.pathname, '/v1/chat/completions');
+    providerCalls++;
+    providerPayload = JSON.parse(options.body);
+    providerStarted?.();
+    if (providerMode === 'timeout') throw new DOMException('fixture timeout', 'TimeoutError');
+    if (providerMode === 'abortable') await new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }));
+    if (providerWait) await providerWait;
+    if (providerMode === 'rate-limit') return Response.json({ error: { message: 'busy' } }, { status: 429 });
+    return Response.json({ usage: { prompt_tokens: 21, completion_tokens: 9, total_tokens: 30 }, choices: [{ message: { content: 'Готово', reasoning_content: 'Проверка' }, finish_reason: 'stop' }] });
+  }
+  throw new Error('Unexpected external request ' + url.hostname);
+};
+
+const { default: route } = await import('../api/route.js');
+const { db } = await import('../lib/store.mjs');
+const { dailyUsageKeys, settleQuota } = await import('../lib/quota.mjs');
+async function api(path, { token, body } = {}) {
+  const [resource, query] = path.split('?');
+  const url = new URL('https://kiony.local/api/route' + (query ? '?' + query : ''));
+  url.searchParams.set('kionyPath', resource);
+  const headers = { 'content-type': 'application/json' };
+  if (token) headers.authorization = 'Bearer ' + token;
+  const response = await route.fetch(new Request(url, { method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body) }));
+  return { status: response.status, body: await response.json() };
+}
+
+await test('Vercel router returns auth capabilities and guards private API routes', async () => {
+  assert.deepEqual(await api('auth/config'), { status: 200, body: { google: null, workos: true, emailRegistration: false } });
+  assert.equal((await api('me')).status, 401);
+  assert.equal((await api('job?id=missing')).status, 401);
+  assert.equal((await api('history')).status, 401);
+  assert.equal((await api('job/cancel?id=missing', { body: {} })).status, 401);
+  assert.equal((await api('owner/accounts', { body: {} })).status, 403);
+  assert.equal((await api('missing')).status, 404);
+});
+
+let token;
+await test('WorkOS registration stores an account and the returned session resolves to a Free plan', async () => {
+  const sent = await api('auth/workos', { body: { email, mode: 'register', password: 'test-password' } });
+  assert.equal(sent.status, 200);
+  assert.equal(sent.body.verificationRequired, true);
+  const confirmed = await api('auth/workos', { body: { email, mode: 'register', challengeId: sent.body.challengeId, code: '123456' } });
+  assert.equal(confirmed.status, 200);
+  ({ token } = confirmed.body);
+  assert.match(token, /^[a-f0-9]{48}$/);
+  const me = await api('me', { token });
+  assert.equal(me.body.planName, 'Free');
+  assert.equal(me.body.savedChats, 3);
+  assert.equal(me.body.freeUsage.t, 0);
+  assert.equal((await api('owner/accounts', { token, body: {} })).status, 403);
+});
+
+await test('Chat progresses pending to done and settles the Free pool with the reported token count', async () => {
+  const start = background.length;
+  let release;
+  providerWait = new Promise(resolve => { release = resolve; });
+  const requested = await api('chat', { token, body: { model: 'flint-v1.1', messages: [{ role: 'user', content: 'Тест запроса' }], reasoning: 'medium' } });
+  assert.equal(requested.status, 200);
+  const path = 'job?id=' + requested.body.jobId;
+  assert.equal((await api(path, { token })).body.status, 'pending');
+  release();
+  await Promise.all(background.slice(start));
+  providerWait = undefined;
+  assert.deepEqual((await api(path, { token })).body, { status: 'done', reply: 'Готово', reasoningText: 'Проверка', charge: { pool: 'free', requests: 1, tokens: 30, cost: 0 } });
+  assert.equal(providerPayload.model, 'recursive/flint-v1.1');
+  assert.deepEqual(providerPayload.reasoning, { effort: 'medium' });
+  assert.deepEqual((await api('me', { token })).body.freeUsage, { r: 1, t: 30 });
+  assert.ok(writes.some(key => key.startsWith('quota-free:')));
+});
+
+await test('The provider rate-limit response without usage releases its reservation', async () => {
+  providerMode = 'rate-limit';
+  const start = background.length;
+  const requested = await api('chat', { token, body: { model: 'flint-v1.1', messages: [{ role: 'user', content: 'Проверка отказа' }] } });
+  await Promise.all(background.slice(start));
+  const job = (await api('job?id=' + requested.body.jobId, { token })).body;
+  assert.equal(job.status, 'error');
+  assert.match(job.error, /Слишком много запросов/);
+  assert.deepEqual(job.charge, { pool: 'free', requests: 0, tokens: 0, cost: 0 });
+  assert.deepEqual((await api('me', { token })).body.freeUsage, { r: 1, t: 30 });
+});
+
+const message = { model: 'flint-v1.1', messages: [{ role: 'user', content: 'Проверка отмены' }] };
+const jobPath = (id, cancel = false) => `job${cancel ? '/cancel' : ''}?id=${id}`;
+async function startChat() {
+  const requested = await api('chat', { token, body: message });
+  assert.equal(requested.status, 200);
+  return { id: requested.body.jobId, work: background.at(-1) };
+}
+
+await test('Cancel before model dispatch avoids the provider call and releases quota', async () => {
+  providerMode = 'reply';
+  const before = providerCalls;
+  let unlock;
+  const catalogIsRunning = new Promise(resolve => { catalogStarted = resolve; });
+  catalogWait = new Promise(resolve => { unlock = resolve; });
+  const { id, work } = await startChat();
+  try {
+    await catalogIsRunning;
+    assert.equal((await api(jobPath(id, true), { token, body: {} })).body.cancelRequested, true);
+  } finally {
+    unlock();
+    catalogStarted = catalogWait = undefined;
+  }
+  await work;
+  assert.deepEqual((await api(jobPath(id), { token })).body, { status: 'cancelled', charge: { pool: 'free', requests: 0, tokens: 0, cost: 0 } });
+  assert.equal(providerCalls, before);
+  assert.deepEqual((await api('me', { token })).body.freeUsage, { r: 1, t: 30 });
+});
+
+await test('Cancel after dispatch aborts the fetch and reports the reserved charge', { timeout: 6000 }, async () => {
+  providerMode = 'abortable';
+  const providerIsRunning = new Promise(resolve => { providerStarted = resolve; });
+  const { id, work } = await startChat();
+  await providerIsRunning;
+  providerStarted = undefined;
+  await db().setJSON(`s:${otherToken}`, { email: otherEmail, expiresAt: Date.now() + 864e5 });
+  assert.equal((await api(jobPath(id, true), { token: otherToken, body: {} })).status, 404);
+  assert.equal((await api(jobPath(id, true), { token, body: {} })).body.cancelRequested, true);
+  await work;
+  const job = (await api(jobPath(id), { token })).body;
+  assert.equal(job.status, 'cancelled');
+  assert.equal(job.charge.reserved, true);
+  assert.equal(job.charge.requests, 1);
+  assert.ok(job.charge.tokens > 0);
+  assert.deepEqual((await api(jobPath(id, true), { token, body: {} })).body, job);
+});
+
+await test('A provider timeout settles the hold once and attaches the reserved charge to the error', async () => {
+  providerMode = 'timeout';
+  const { id, work } = await startChat();
+  await work;
+  const job = (await api(jobPath(id), { token })).body;
+  assert.equal(job.status, 'error');
+  assert.match(job.error, /не ответил вовремя/);
+  assert.equal(job.charge.reserved, true);
+  const store = db();
+  const { current } = dailyUsageKeys(email, 'free');
+  const before = await store.get(current, { type: 'json' });
+  assert.equal(before.pending[id], undefined);
+  const repeat = await settleQuota(store, current, id, { rejected: true });
+  assert.equal(repeat.tokens, job.charge.tokens);
+  assert.deepEqual(await store.get(current, { type: 'json' }), before);
+});
+
+await test('Code activation recovers a failed account write and repeat use preserves the original expiry', async () => {
+  blockedProfile = `u:${email}`;
+  const body = { code: 'retry' };
+  try { assert.equal((await api('code', { token, body })).status, 503); }
+  finally { blockedProfile = undefined; }
+  assert.equal((await api('me', { token })).body.planName, 'Free');
+  assert.equal((await api('code', { token: otherToken, body })).status, 409);
+  const result = await api('code', { token, body });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.plan, 'Pro');
+  assert.deepEqual(await api('code', { token, body }), result);
+  assert.equal((await api('me', { token })).body.planName, 'Pro');
+});
+
+await test('Only one account can claim a code when requests arrive together, and legacy claims stay spent', async () => {
+  const store = db();
+  await store.setJSON(`u:${otherEmail}`, { plan: 0, per: 'm', until: 0 });
+  const body = { code: 'SHARED' };
+  const results = await Promise.all([api('code', { token, body }), api('code', { token: otherToken, body })]);
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 409]);
+  await store.set('code:LEGACY', email);
+  assert.equal((await api('code', { token, body: { code: 'LEGACY' } })).status, 409);
+  const newer = await api('code', { token, body: { code: 'NEWER' } });
+  assert.equal(newer.body.plan, 'Ultra');
+  assert.deepEqual(await api('code', { token, body: { code: 'RETRY' } }), newer);
+});
+
+await test('Cloud history is opt-in and isolated by account, with conflict-safe updates and deletes', async () => {
+  const first = { id: 1234, t: 100, title: 'Сохранённый чат', msgs: [{ role: 'user', content: 'private' }] };
+  assert.deepEqual((await api('history', { token })).body, { enabled: false, chats: [] });
+  assert.equal((await api('history', { token, body: { action: 'save', chat: first } })).status, 409);
+  assert.equal((await api('history', { token, body: { action: 'enable' } })).body.enabled, true);
+  const saved = (await api('history', { token, body: { action: 'save', chat: first } })).body.chat;
+  assert.ok(saved.revision);
+  assert.deepEqual((await api('history', { token: otherToken })).body, { enabled: false, chats: [] });
+  assert.deepEqual((await api('history', { token })).body.chats, [saved]);
+  const change = { ...first, t: 110, title: 'Правка с другого устройства' };
+  const update = { action: 'save', chat: change, revision: saved.revision };
+  const revised = (await api('history', { token, body: update })).body.chat;
+  assert.notEqual(revised.revision, saved.revision);
+  assert.deepEqual((await api('history', { token, body: update })).body.chat, revised);
+  assert.equal((await api('history', { token, body: { ...update, chat: { ...change, t: 120 } } })).body.conflict, true);
+  assert.equal((await api('history', { token, body: { action: 'delete', id: first.id, revision: saved.revision } })).status, 409);
+  assert.equal((await api('history', { token, body: { action: 'delete', id: first.id, revision: revised.revision } })).status, 200);
+  assert.equal((await api('history', { token, body: update })).status, 409);
+  assert.deepEqual((await api('history', { token })).body.chats, []);
+});
+
+await test('Expired sessions are refused and logout revokes new and legacy tokens at the server', async context => {
+  context.mock.timers.enable({ apis: ['Date'], now: new Date('2026-12-06T10:00:00Z') });
+  const store = db();
+  const expired = 'b'.repeat(48);
+  await store.setJSON(`s:${expired}`, { email, expiresAt: Date.now() - 1000 });
+  assert.equal((await api('me', { token: expired })).status, 401);
+  await store.set(`s:${otherToken}`, otherEmail);
+  assert.equal((await api('me', { token: otherToken })).status, 200);
+  assert.equal((await api('logout', { token: otherToken, body: {} })).status, 200);
+  assert.equal((await api('me', { token: otherToken })).status, 401);
+  assert.equal((await api('logout', { token, body: {} })).status, 200);
+  assert.equal((await api('me', { token })).status, 401);
+});
