@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import { MODELS } from '../../lib/models.mjs';
-import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PLANS, effective } from '../../lib/plans.mjs';
+import { MODELS, modelUnavailableReason } from '../../lib/models.mjs';
+import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PRO_MODEL_LIMITS, PLANS, effective } from '../../lib/plans.mjs';
 import { reserveEmail, verifyRegistration } from '../../lib/email-verification.mjs';
 import { googleAuthConfig, verifiedGoogleAccount } from '../../lib/google-auth.mjs';
 import { dailyUsage } from '../../lib/quota.mjs';
@@ -13,7 +13,7 @@ import { chatHistory } from '../../lib/history.mjs';
 export const config = { path: '/api/*' };
 
 const json = (status, body) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
-const modelGroupRank = model => model.free ? 0 : model.plus ? 1 : 2;
+const modelGroupRank = model => model.free ? 0 : model.plus ? 1 : model.pro ? 2 : 3;
 const orderedModels = Object.entries(MODELS).sort(([, a], [, b]) =>
   modelGroupRank(a) - modelGroupRank(b) || a.output - b.output || a.capability - b.capability || a.input - b.input
 );
@@ -177,8 +177,8 @@ async function ownerAccounts(req) {
   const entries = blobs.sort((a, b) => a.key.localeCompare(b.key)).slice(start, start + 20);
   const accounts = await Promise.all(entries.map(async ({ key }) => {
     const address = key.slice(2);
-    const [user, free, plus, other] = await Promise.all([
-      loadUser(address), dailyUsage(address, 'free'), dailyUsage(address, 'plus'), dailyUsage(address),
+    const [user, free, plus, pro, other] = await Promise.all([
+      loadUser(address), dailyUsage(address, 'free'), dailyUsage(address, 'plus'), dailyUsage(address, 'pro'), dailyUsage(address),
     ]);
     if (!user) return null;
     const { plan, per } = effective(user);
@@ -190,6 +190,7 @@ async function ownerAccounts(req) {
       email: address, plan: PLANS[plan].name, verified: user.emailVerified === true,
       free: summarize(free, FREE_MODEL_LIMITS[plan]),
       plus: summarize(plus, PLUS_MODEL_LIMITS[plan]),
+      pro: summarize(pro, PRO_MODEL_LIMITS[plan]),
       other: summarize(other, PLANS[plan]),
     };
   }));
@@ -204,10 +205,12 @@ async function me(req) {
   const p = PLANS[plan];
   const freeLimits = FREE_MODEL_LIMITS[plan];
   const plus = PLUS_MODEL_LIMITS[plan];
-  const [usage, freeUsage, plusUsage] = await Promise.all([
+  const proLimits = PRO_MODEL_LIMITS[plan];
+  const [usage, freeUsage, plusUsage, proUsage] = await Promise.all([
     dailyUsage(email),
     dailyUsage(email, true),
     dailyUsage(email, 'plus'),
+    dailyUsage(email, 'pro'),
   ]);
   return json(200, {
     email,
@@ -218,22 +221,28 @@ async function me(req) {
     per,
     until,
     limits: { req: p.req, tok: p.tok, bud: p.bud[per], inTok: p.inTok, maxTok: p.maxTok },
-    usage: { ...usage, m: { ...usage.m, ...plusUsage.m } },
+    usage: { ...usage, m: { ...usage.m, ...plusUsage.m, ...proUsage.m } },
     freeLimits,
     freeUsage: { r: freeUsage.r, t: freeUsage.t },
     plusLimits: { req: plus.req, tok: plus.tok, bud: plus.bud[per], inTok: plus.inTok, maxTok: plus.maxTok },
     plusUsage: { r: plusUsage.r, t: plusUsage.t, c: plusUsage.c },
-    models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => ({
-      id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus),
-      outputPrice: m.output / 1000,
-      reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, vision: Boolean(m.vision),
-      cap: m.caps?.[plan] ?? (m.free ? freeLimits.req : 0),
-    })),
+    proLimits,
+    proUsage: { r: proUsage.r, t: proUsage.t },
+    models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => {
+      const unavailableReason = modelUnavailableReason(m);
+      return {
+        id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus), pro: Boolean(m.pro),
+        outputPrice: m.output / 1000, unavailableReason,
+        reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, vision: Boolean(m.vision),
+        cap: unavailableReason ? 0 : m.caps?.[plan] ?? (m.free ? freeLimits.req : m.pro ? proLimits.req : 0),
+      };
+    }),
     plans: PLANS.map((x, i) => ({
       name: x.name, savedChats: x.savedChats, pinnedChats: x.pinnedChats, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m,
       quotas: {
         free: FREE_MODEL_LIMITS[i],
         plus: PLUS_MODEL_LIMITS[i],
+        pro: PRO_MODEL_LIMITS[i],
         other: { req: x.req, tok: x.tok, inTok: x.inTok, maxTok: x.maxTok, bud: x.bud },
       },
     })),

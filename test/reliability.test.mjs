@@ -11,6 +11,13 @@ let version = 0;
 let providerMode = 'reply';
 let providerPayload;
 const coarenaRequests = [];
+const kiloRequests = [];
+const kiloModels = [
+  'baidu/ernie-5.5-flash-preview:free', 'particle-ai/particle-1:free', 'nvidia/nemotron-3.5-super-vl:free',
+];
+let kiloPrice = '0';
+let kiloResponseModel;
+let kiloCost = 0;
 let providerWait;
 let providerStarted;
 let stream;
@@ -28,16 +35,16 @@ Object.assign(process.env, {
   COARENA_URL: 'https://coarena.ai/api/v1', COARENA_KEY: 'audit-coarena',
   CODE_LIST: '{"RETRY":"2:m","SHARED":"1:w","NEWER":"3:m","LEGACY":"1:w"}',
 });
-for (const name of ['FIREBASE_API_KEY', 'FIREBASE_PROJECT_ID', 'RESEND_API_KEY', 'REGISTRATION_EMAIL_FROM']) delete process.env[name];
+for (const name of ['FIREBASE_API_KEY', 'FIREBASE_PROJECT_ID', 'RESEND_API_KEY', 'REGISTRATION_EMAIL_FROM', 'KILO_API_KEY']) delete process.env[name];
 
 globalThis[Symbol.for('@vercel/request-context')] = { get: () => ({ waitUntil: promise => background.push(promise) }) };
 globalThis.fetch = async (input, options = {}) => {
   const url = new URL(input);
   const method = (options.method ?? 'GET').toUpperCase();
   if (url.hostname === 'api.netlify.com') {
-    const prefix = '/api/v1/blobs/audit-site/site:kiony-code/';
-    assert.ok(url.pathname.startsWith(prefix));
-    const key = url.pathname.slice(prefix.length);
+    const prefix = /^\/api\/v1\/blobs\/audit-site\/site:kiony-code(-workos-preview)?\//.exec(url.pathname);
+    assert.ok(prefix);
+    const key = (prefix[1] ? 'preview:' : '') + url.pathname.slice(prefix[0].length);
     if (method === 'DELETE') {
       records.delete(decodeURIComponent(key));
       return new Response(null, { status: 204 });
@@ -73,6 +80,21 @@ globalThis.fetch = async (input, options = {}) => {
     coarenaRequests.push(body);
     return Response.json({ model: body.model, usage: { prompt_tokens: 350, completion_tokens: 12, total_tokens: 362 },
       choices: [{ message: { content: 'На изображении бирюзовый квадрат.' }, finish_reason: 'stop' }] });
+  }
+  if (url.hostname === 'ai-gateway.kilo.ai') {
+    if (url.pathname === '/api/v1/models') {
+      return Response.json({ data: kiloModels.map(id => ({
+        id, isFree: true, pricing: { prompt: '0', completion: kiloPrice, discount: 0 },
+      })) });
+    }
+    assert.equal(url.pathname, '/api/v1/chat/completions');
+    const body = JSON.parse(options.body);
+    kiloRequests.push({ body, authorization: new Headers(options.headers).get('authorization') });
+    const chunk = { model: kiloResponseModel ?? body.model, choices: [{ delta: { reasoning: 'Проверка' } }] };
+    const answer = { choices: [{ delta: { content: 'Квадрат' }, finish_reason: 'stop' }] };
+    const usage = { choices: [], usage: { prompt_tokens: 30, completion_tokens: 10, total_tokens: 40, cost: kiloCost } };
+    return new Response([chunk, answer, usage].map(event => `data: ${JSON.stringify(event)}\n\n`).join('') + 'data: [DONE]\n\n',
+      { headers: { 'content-type': 'text/event-stream' } });
   }
   if (url.hostname === 'ai-gateway.vercel.sh') {
     if (url.pathname.endsWith('/models')) {
@@ -147,6 +169,7 @@ await test('The model catalog orders Free by capability and paid pools by output
     assert.deepEqual(models.map(model => model.id), [
       'nemotron-3.5-lightning-free', 'tinsel-alpha', 'flint-v1.1', 'beam-contributor',
       'glm-5.2', 'gpt-6-luna', 'ergo-1-0', 'gemini-3-8-flash',
+      'ernie-5.5-flash-preview', 'particle-1', 'nemotron-3.5-super-vl',
       'mistral-nemo', 'ling-3.0-flash', 'qwen3.7-flash', 'mimo-v2.6-flash',
       'qwen4-35b-a3b', 'claude-haiku-5-5', 'gpt-6-2-sol',
     ]);
@@ -154,6 +177,90 @@ await test('The model catalog orders Free by capability and paid pools by output
   } finally {
     if (previousKey === undefined) delete process.env.MODELSCOPE_API_KEY;
     else process.env.MODELSCOPE_API_KEY = previousKey;
+  }
+});
+
+await test('Kilo uses an independent Pro quota and allows only verified free endpoints', async () => {
+  const attachment = { type: 'image', name: 'square.png',
+    content: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKUlEQVR4nO3NMQ0AAAgDsElB6qSjgoOkSf9m2lMRCAQCgUAgEAgEX4IFJViAPf9cmWUAAAAASUVORK5CYII=' };
+  const start = async (model, options = {}, session = token) => {
+    const { status, body } = await api('chat', { token: session, body: {
+      model, messages: [{ role: 'user', content: 'Какой цвет на картинке?' }], ...options,
+    } });
+    assert.equal(status, 200);
+    await background.at(-1);
+    return (await api('job?id=' + body.jobId, { token: session })).body;
+  };
+  const { body: before } = await api('me', { token });
+  assert.deepEqual(before.proUsage, { r: 0, t: 0 });
+  assert.equal(before.proLimits.req, 15);
+  assert.deepEqual(before.plans.map(plan => plan.quotas.pro.req), [15, 30, 60, 100]);
+  assert.deepEqual(before.models.filter(model => model.pro).map(model => model.cap), [15, 15, 0]);
+
+  const particle = await start('particle-1', { attachment, reasoning: 'low' });
+  assert.equal(particle.status, 'done');
+  assert.equal(particle.reasoningText, 'Проверка');
+  assert.deepEqual(particle.charge, { pool: 'pro', requests: 1, tokens: 40, cost: 0 });
+  const { body, authorization } = kiloRequests.at(-1);
+  assert.equal(authorization, null);
+  assert.equal(body.model, kiloModels[1]);
+  assert.deepEqual(body.reasoning, { effort: 'low' });
+  assert.deepEqual(body.messages.at(-1).content[1], { type: 'image_url', image_url: { url: attachment.content } });
+
+  process.env.KILO_API_KEY = ' kilo-fixture ';
+  try {
+    const ernie = await start('ernie-5.5-flash-preview');
+    assert.equal(ernie.status, 'done');
+    assert.equal(ernie.charge.pool, 'pro');
+    assert.equal(kiloRequests.at(-1).body.model, kiloModels[0]);
+    assert.equal(kiloRequests.at(-1).authorization, 'Bearer kilo-fixture');
+  } finally {
+    delete process.env.KILO_API_KEY;
+  }
+  const { body: after } = await api('me', { token });
+  assert.deepEqual(after.proUsage, { r: 2, t: 80 });
+  assert.deepEqual(after.freeUsage, before.freeUsage);
+  assert.deepEqual(after.plusUsage, before.plusUsage);
+  for (const field of ['r', 't', 'c']) assert.equal(after.usage[field], before.usage[field]);
+
+  const dispatches = kiloRequests.length;
+  assert.match((await start('ernie-5.5-flash-preview', { attachment })).error, /не принимает картинки/);
+  assert.match((await start('nemotron-3.5-super-vl', { attachment })).error, /Vercel Preview/);
+  kiloPrice = '0.001';
+  try {
+    assert.match((await start('particle-1')).error, /нулевую цену/);
+  } finally {
+    kiloPrice = '0';
+  }
+  assert.equal(kiloRequests.length, dispatches);
+  assert.deepEqual((await api('me', { token })).body.proUsage, after.proUsage);
+
+  kiloResponseModel = 'unexpected/model';
+  try {
+    const substituted = await start('particle-1');
+    assert.equal(substituted.status, 'error');
+    assert.match(substituted.error, /другой модели/);
+    assert.equal(substituted.progress, undefined);
+  } finally {
+    kiloResponseModel = undefined;
+  }
+
+  const { createSession } = await import('../lib/sessions.mjs');
+  process.env.VERCEL_ENV = 'preview';
+  try {
+    assert.equal((await api('me', { token })).status, 401);
+    const session = await createSession(db(), email);
+    assert.equal((await api('me', { token: session })).body.models.find(model => model.id === 'nemotron-3.5-super-vl').cap, 15);
+    assert.equal((await start('nemotron-3.5-super-vl', { attachment }, session)).status, 'done');
+    assert.equal(kiloRequests.at(-1).body.model, kiloModels[2]);
+
+    kiloCost = 0.000001;
+    assert.match((await start('particle-1', {}, session)).error, /превысил выделенный лимит/);
+    kiloCost = 0;
+    assert.match((await start('particle-1', {}, session)).error, /лимит приостановлен/);
+  } finally {
+    kiloCost = 0;
+    process.env.VERCEL_ENV = 'production';
   }
 });
 
@@ -309,7 +416,10 @@ await test('Only one account can claim a code when requests arrive together, and
 });
 
 await test('Cloud history is opt-in and isolated by account, with conflict-safe updates and deletes', async () => {
-  const first = { id: 1234, t: 100, title: 'Сохранённый чат', msgs: [{ role: 'user', content: 'private' }] };
+  const first = { id: 1234, t: 100, title: 'Сохранённый чат', msgs: [
+    { role: 'user', content: 'private' },
+    { role: 'assistant', content: 'Ответ', charge: { pool: 'pro', requests: 1, tokens: 40, cost: 0 } },
+  ] };
   assert.deepEqual((await api('history', { token })).body, { enabled: false, chats: [] });
   assert.equal((await api('history', { token, body: { action: 'save', chat: first } })).status, 409);
   assert.equal((await api('history', { token, body: { action: 'enable' } })).body.enabled, true);

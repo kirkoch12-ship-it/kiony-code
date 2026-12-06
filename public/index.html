@@ -167,6 +167,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .model-group + .model-group{margin-top:14px}
 .model-group h4{margin:0 0 7px;font-size:17px;font-weight:700}
 .tier-free{--tier-accent:#8ce4aa}
+.tier-pro{--tier-accent:#f3c986}
 .tier-low{--tier-accent:#f5d47d}
 .tier-medium{--tier-accent:#ffb477}
 .tier-high{--tier-accent:#ff9393}
@@ -183,6 +184,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .plan-marker{color:#fff;flex:0 0 1em}
 #h4,.msg.quota-free,.plan-quota.quota-free,.model-group h4.quota-free{color:#8ce4aa}
 #h5,.msg.quota-plus,.plan-quota.quota-plus,.model-group h4.quota-plus{color:#ddc7ff}
+#h6,.msg.quota-pro,.plan-quota.quota-pro,.model-group h4.quota-pro,.reply-charge.quota-pro{color:#f3c986}
 #h3,.msg.quota-other,.plan-quota.quota-other,.model-group h4.quota-other{color:#adc9f9}
 .hintp{color:#8a8a8a;font-size:13px;margin-top:10px}
 .reply-reasoning{margin:0 0 10px;padding:8px 10px;border:1px solid #56446b;border-radius:8px;background:#262031;color:#dfc9f5;font: .94em/1.55 system-ui,sans-serif}
@@ -318,6 +320,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
     <div id="h2" class="s"></div>
     <div id="h4" class="s" hidden></div>
     <div id="h5" class="s" hidden></div>
+    <div id="h6" class="s" hidden></div>
     <div id="h3" class="s"></div>
   </div>
 </div>
@@ -521,13 +524,14 @@ function reasoningDetails(text) {
   return details;
 }
 
+const modelGroupLabels = { free: 'Модели Free', plus: 'Модели Plus', pro: 'Модели Pro', other: 'Модели Ultra' };
+
 function replyCharge(charge) {
-  const labels = { free: 'Модели Free', plus: 'Модели Plus', other: 'Остальные модели' };
   const tokens = charge.tokens.toLocaleString('ru-RU');
   const cost = charge.cost.toFixed(9).replace(/\.?0+$/, '');
   const label = charge.reserved ? 'Расход с учётом резерва' : 'Расход за запрос';
   return el('div', 'reply-charge quota-' + charge.pool,
-    `${label} · ${labels[charge.pool]} · запросы ${charge.requests} · токены ${tokens} · $${cost}`);
+    `${label} · ${modelGroupLabels[charge.pool]} · запросы ${charge.requests} · токены ${tokens} · $${cost}`);
 }
 
 function drawLine(m, shownReasoning) {
@@ -812,12 +816,14 @@ function renderHead() {
   const modelName = selected?.name || model;
   $('#h1').replaceChildren(`${st.planName} · `, el('span', selected ? 'model-accent tier-' + modelTier(selected) : null, modelName));
   $('#h2').textContent = st.email;
-  $('#h3').textContent = `Остальные модели · запросы ${u.r}/${l.req} · токены ${u.t}/${l.tok} · $${u.c.toFixed(4)}/${l.bud} в день`;
+  $('#h3').textContent = `Модели Ultra · запросы ${u.r}/${l.req} · токены ${u.t}/${l.tok} · $${u.c.toFixed(4)}/${l.bud} в день`;
   $('#h4').hidden = !st.freeLimits;
   if (st.freeLimits) $('#h4').textContent = freeUsageLine();
   const separateQuota = separateUsageLine();
   $('#h5').hidden = !separateQuota;
   $('#h5').textContent = separateQuota;
+  $('#h6').hidden = !st.proLimits;
+  if (st.proLimits) $('#h6').textContent = proUsageLine();
   $('#stL').replaceChildren('план ', el('span', 'model-accent tier-' + planTiers[st.planName], st.planName), ' · ',
     el('span', selected ? 'model-accent tier-' + modelTier(selected) : null, modelName));
 }
@@ -849,18 +855,13 @@ function modal(title, build) {
 const planTiers = { Free: 'free', Starter: 'low', Pro: 'medium', Ultra: 'high' };
 
 function modelTier(m) {
-  return m.free ? 'free' : m.outputPrice < 0.2 ? 'low' : m.outputPrice < 1 ? 'medium' : 'high';
+  return m.free ? 'free' : m.pro ? 'pro' : m.outputPrice < 0.2 ? 'low' : m.outputPrice < 1 ? 'medium' : 'high';
 }
 
 function openModels() {
   modal(`Модели · план ${st.planName}`, box => {
-    const groups = [
-      { quota: 'free', title: 'Модели Free', matches: m => m.free },
-      { quota: 'plus', title: 'Модели Plus', matches: m => m.plus && !m.free },
-      { quota: 'other', title: 'Остальные модели', matches: m => !m.free && !m.plus },
-    ];
-    for (const { quota, title, matches } of groups) {
-      const models = st.models.filter(matches);
+    for (const [quota, title] of Object.entries(modelGroupLabels)) {
+      const models = st.models.filter(m => (m.free ? 'free' : m.plus ? 'plus' : m.pro ? 'pro' : 'other') === quota);
       if (!models.length) continue;
       const section = el('section', 'model-group');
       section.append(el('h4', 'quota-' + quota, title));
@@ -870,7 +871,8 @@ function openModels() {
         const button = el('button', 'tbtn model-option tier-' + tier, `${selected ? '● ' : ''}${m.name}`);
         if (selected) button.setAttribute('aria-current', 'true');
         if (m.free) button.append(el('span', 'model-free', 'Free'));
-        else button.append(m.cap ? `  —  лимит ${m.cap} в день` : '  —  недоступна на плане');
+        else if (!m.cap) button.append(`  —  ${m.unavailableReason || 'недоступна на плане'}`);
+        else if (!m.pro) button.append(`  —  лимит ${m.cap} в день`);
         if (m.vision) button.append(el('span', 'model-vision', 'Картинки'));
         if (m.plus) button.append(el('span', 'model-plus', 'Квота моделей Plus'));
         if (m.description) button.append(el('span', 'model-description', m.description));
@@ -901,7 +903,7 @@ function openPlans() {
       if (Number.isInteger(p.pinnedChats)) {
         details.append(el('div', 'plan-quota', `Закреплённые чаты · до ${p.pinnedChats}`));
       }
-      for (const [key, label] of [['free', 'Модели Free'], ['plus', 'Модели Plus'], ['other', 'Остальные модели']]) {
+      for (const [key, label] of Object.entries(modelGroupLabels)) {
         const quota = p.quotas?.[key];
         if (!quota) continue;
         let text = `${quota.req} запросов · ${quota.tok} токенов в день`;
@@ -939,8 +941,9 @@ function openOwnerAccounts() {
           const row = el('div', 'row');
           row.append(el('strong', null, `${account.email} · ${account.plan}`));
           if (!account.verified) row.append(el('div', 'hintp', 'Почта не подтверждена'));
-          for (const [group, label] of [['free', 'Free'], ['plus', 'Plus'], ['other', 'Остальные модели']]) {
+          for (const [group, label] of Object.entries(modelGroupLabels)) {
             const q = account[group];
+            if (!q) continue;
             const budget = q.budget === undefined ? '' : ` · $${q.cost.toFixed(4)}/${q.budget}`;
             row.append(el('div', 'plan-quota quota-' + group,
               `${label} · запросы ${q.requests}/${q.requestLimit} · токены ${q.tokens}/${q.tokenLimit}${budget}`));
@@ -1206,6 +1209,11 @@ function freeUsageLine() {
   return `Модели Free · запросы ${u.r}/${l.req} · токены ${u.t}/${l.tok} в день`;
 }
 
+function proUsageLine() {
+  const { proLimits: l, proUsage: u } = st;
+  return `Модели Pro · запросы ${u.r}/${l.req} · токены ${u.t}/${l.tok} в день`;
+}
+
 async function command(line) {
   const [c, ...r] = line.trim().split(/\s+/);
   const arg = r.join(' ');
@@ -1221,12 +1229,13 @@ async function command(line) {
       const names = st.models.filter(m => m.plus).map(m => m.name).join(', ');
       say('quota-plus', `${separateQuota}. Модели: ${names}. Сообщение до ${st.plusLimits.inTok} токенов, ответ до ${st.plusLimits.maxTok}.`);
     }
-    return say('quota-other', `Остальные модели · план ${st.planName} · запросы ${u.r}/${l.req}, токены ${u.t}/${l.tok}, расход $${u.c.toFixed(5)}/${l.bud} в день. Сообщение до ${l.inTok} токенов, ответ до ${l.maxTok}.`);
+    if (st.proLimits) say('quota-pro', `${proUsageLine()}. Сообщение до ${st.proLimits.inTok} токенов, ответ до ${st.proLimits.maxTok}. Квота общая для моделей Pro.`);
+    return say('quota-other', `Модели Ultra · план ${st.planName} · запросы ${u.r}/${l.req}, токены ${u.t}/${l.tok}, расход $${u.c.toFixed(5)}/${l.bud} в день. Сообщение до ${l.inTok} токенов, ответ до ${l.maxTok}.`);
   }
   if (c === '/model') {
     const m = st.models.find(x => x.id === arg);
     if (!m) return say('err', 'Нет такой модели. Открой /models');
-    if (!m.cap) return say('err', `${m.name} недоступна на плане ${st.planName}`);
+    if (!m.cap) return say('err', m.unavailableReason || `${m.name} недоступна на плане ${st.planName}`);
     return selectModel(m);
   }
   if (c === '/code') {
