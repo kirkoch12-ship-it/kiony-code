@@ -242,10 +242,10 @@ await test('Kilo uses an independent Pro quota and allows only verified free end
   };
   const { body: before } = await api('me', { token });
   assert.deepEqual(before.proUsage, { r: 0, t: 0 });
-  assert.equal(before.proLimits.req, 15);
-  assert.deepEqual(before.plans.map(plan => plan.quotas.pro.req), [15, 30, 60, 100]);
+  assert.equal(before.proLimits.req, 17);
+  assert.deepEqual(before.plans.map(plan => plan.quotas.pro.req), [17, 34, 66, 110]);
   assert.deepEqual(before.models.filter(model => model.pro && model.cap).map(model => [model.id, model.cap]), [
-    ['ernie-5.5-flash-preview', 15], ['particle-1', 15],
+    ['ernie-5.5-flash-preview', 17], ['particle-1', 17],
   ]);
 
   const particle = await start('particle-1', { attachment, reasoning: 'low' });
@@ -387,7 +387,7 @@ await test('Pro preserves reasoning preferences and separates the reply cap from
 
   const afterFailure = await store.get(current, { type: 'json' });
   try {
-    await store.setJSON(current, { ...afterFailure, t: 39000 });
+    await store.setJSON(current, { ...afterFailure, t: 44000 });
     const constrained = await ask('particle-1', code, 'xhigh');
     assert.equal(constrained.limit, 'tokens');
     assert.ok(constrained.generationCap < 1000);
@@ -434,7 +434,7 @@ await test('Requesty activates only the verified free Gemma route and keeps it i
   process.env.REQUESTY_API_KEY = ' requesty-fixture ';
   try {
     const available = await model();
-    assert.equal(available.cap, 15);
+    assert.equal(available.cap, 17);
     assert.equal(available.unavailableReason, undefined);
     assert.deepEqual(available.reasoningLevels, ['high']);
     const reply = await ask();
@@ -516,8 +516,8 @@ await test('The allowance grows by plan across all four pools within the existin
     assert.equal(profile.reasoningAllowance, allowance);
     assert.deepEqual(profile.plans.map(p => p.reasoningAllowance), allowances);
     assert.deepEqual([profile.freeLimits.tok, profile.plusLimits.tok, profile.proLimits.tok, profile.limits.tok], [
-      [80000, 45000, 40000, 20000], [200000, 110000, 90000, 100000],
-      [400000, 220000, 180000, 200000], [750000, 380000, 350000, 500000],
+      [80000, 45000, 45000, 20000], [200000, 110000, 100000, 100000],
+      [400000, 220000, 200000, 200000], [750000, 380000, 390000, 500000],
     ][plan]);
 
     assert.equal((await ask('flint-v1.1', 'medium')).charge.pool, 'free');
