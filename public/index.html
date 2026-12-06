@@ -159,12 +159,12 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .model-free{background:#173a28;color:#8ce4aa}
 .model-plus{display:table;margin:4px 0 0;background:#392c54;color:#ddc7ff}
 .model-group + .model-group{margin-top:14px}
-.model-group h4{margin:0 0 5px;color:#fff;font-size:14px}
+.model-group h4{margin:0 0 7px;font-size:17px;font-weight:700}
 .tier-free{--tier-accent:#8ce4aa}
 .tier-low{--tier-accent:#f5d47d}
 .tier-medium{--tier-accent:#ffb477}
 .tier-high{--tier-accent:#ff9393}
-.model-option{border-left:3px solid var(--tier-accent)}
+.model-option{border-left:4px solid var(--tier-accent)}
 .model-option + .model-option{margin-top:5px}
 .model-option:hover{border-left-color:var(--tier-accent)}
 .row.plan-row{color:var(--tier-accent);display:flex;gap:8px}
@@ -175,9 +175,9 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .model-accent{color:var(--tier-accent)}
 .plan-quota{margin-top:7px;font-size:12px;overflow-wrap:anywhere}
 .plan-marker{color:#fff;flex:0 0 1em}
-#h4,.msg.quota-free,.plan-quota.quota-free{color:#8ce4aa}
-#h5,.msg.quota-plus,.plan-quota.quota-plus{color:#ddc7ff}
-#h3,.msg.quota-other,.plan-quota.quota-other{color:#adc9f9}
+#h4,.msg.quota-free,.plan-quota.quota-free,.model-group h4.quota-free{color:#8ce4aa}
+#h5,.msg.quota-plus,.plan-quota.quota-plus,.model-group h4.quota-plus{color:#ddc7ff}
+#h3,.msg.quota-other,.plan-quota.quota-other,.model-group h4.quota-other{color:#adc9f9}
 .hintp{color:#8a8a8a;font-size:13px;margin-top:10px}
 .reply-reasoning{margin:0 0 10px;padding:8px 10px;border:1px solid #56446b;border-radius:8px;background:#262031;color:#dfc9f5;font: .94em/1.55 system-ui,sans-serif}
 .reply-reasoning summary{cursor:pointer;font-weight:600}
@@ -767,15 +767,15 @@ function modelTier(m) {
 function openModels() {
   modal(`Модели · план ${st.planName}`, box => {
     const groups = [
-      { title: 'Модели Free', matches: m => m.free },
-      { title: 'Модели Plus', matches: m => m.plus && !m.free },
-      { title: 'Остальные модели', matches: m => !m.free && !m.plus },
+      { quota: 'free', title: 'Модели Free', matches: m => m.free },
+      { quota: 'plus', title: 'Модели Plus', matches: m => m.plus && !m.free },
+      { quota: 'other', title: 'Остальные модели', matches: m => !m.free && !m.plus },
     ];
-    for (const { title, matches } of groups) {
+    for (const { quota, title, matches } of groups) {
       const models = st.models.filter(matches);
       if (!models.length) continue;
       const section = el('section', 'model-group');
-      section.append(el('h4', null, title));
+      section.append(el('h4', 'quota-' + quota, title));
       for (const m of models) {
         const tier = modelTier(m);
         const selected = m.id === model;
