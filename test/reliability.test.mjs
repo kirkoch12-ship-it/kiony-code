@@ -141,7 +141,6 @@ await test('The model catalog orders Free by capability and paid pools by output
       'mistral-nemo', 'ling-3.0-flash', 'qwen3.7-flash', 'mimo-v2.6-flash',
       'qwen4-35b-a3b', 'claude-haiku-5-5', 'gpt-6-2-sol',
     ]);
-    assert.equal(models.find(model => model.id === 'qwen3.7-flash').variablePrice, true);
     assert.equal(models.find(model => model.id === 'glm-5.2').outputPrice, 0);
   } finally {
     if (previousKey === undefined) delete process.env.MODELSCOPE_API_KEY;

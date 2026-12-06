@@ -224,7 +224,7 @@ async function me(req) {
     plusUsage: { r: plusUsage.r, t: plusUsage.t, c: plusUsage.c },
     models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => ({
       id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus),
-      outputPrice: m.output / 1000, variablePrice: Boolean(m.priceTiers?.length),
+      outputPrice: m.output / 1000,
       reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, vision: Boolean(m.vision),
       cap: m.caps?.[plan] ?? (m.free ? freeLimits.req : 0),
     })),

@@ -155,13 +155,11 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .tbtn:hover{border-color:#d97757}
 .tbtn:disabled{opacity:.4}
 .model-description{display:block;margin-top:4px;color:#aaa;font-size:.9em;line-height:1.35}
-.model-group + .model-group{margin-top:16px;padding-top:12px;border-top:1px solid #3a3a3a}
-.model-group h4{margin:0 0 3px;color:#ddd;font-size:14px}
-.model-group-free h4{color:#8ce4aa}
-.model-group-plus h4{color:#ddc7ff}
-.model-order,.model-price{color:#aaa;font-size:12px;line-height:1.35}
-.model-order{margin:0 0 8px}
-.model-price{display:block;margin-top:4px}
+.model-free,.model-plus{display:inline-block;margin-left:8px;padding:1px 6px;border-radius:5px;font-weight:bold}
+.model-free{background:#173a28;color:#8ce4aa}
+.model-plus{display:table;margin:4px 0 0;background:#392c54;color:#ddc7ff}
+.model-group + .model-group{margin-top:14px}
+.model-group h4{margin:0 0 5px;color:#fff;font-size:14px}
 .tier-free{--tier-accent:#8ce4aa}
 .tier-low{--tier-accent:#f5d47d}
 .tier-medium{--tier-accent:#ffb477}
@@ -766,32 +764,27 @@ function modelTier(m) {
   return m.free ? 'free' : m.outputPrice < 0.2 ? 'low' : m.outputPrice < 1 ? 'medium' : 'high';
 }
 
-const modelPrices = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 3 });
-
 function openModels() {
   modal(`Модели · план ${st.planName}`, box => {
     const groups = [
-      { key: 'free', title: 'Модели Free', note: 'От простых к более сложным задачам', matches: m => m.free },
-      { key: 'plus', title: 'Модели Plus', note: 'От меньшей цены ответа к большей', matches: m => m.plus && !m.free },
-      { key: 'other', title: 'Остальные модели', note: 'От меньшей цены ответа к большей', matches: m => !m.free && !m.plus },
+      { title: 'Модели Free', matches: m => m.free },
+      { title: 'Модели Plus', matches: m => m.plus && !m.free },
+      { title: 'Остальные модели', matches: m => !m.free && !m.plus },
     ];
-    for (const { key, title, note, matches } of groups) {
+    for (const { title, matches } of groups) {
       const models = st.models.filter(matches);
       if (!models.length) continue;
-      const section = el('section', 'model-group model-group-' + key);
-      section.append(el('h4', null, title), el('p', 'model-order', note));
+      const section = el('section', 'model-group');
+      section.append(el('h4', null, title));
       for (const m of models) {
         const tier = modelTier(m);
         const selected = m.id === model;
         const button = el('button', 'tbtn model-option tier-' + tier, `${selected ? '● ' : ''}${m.name}`);
         if (selected) button.setAttribute('aria-current', 'true');
-        if (!m.cap) button.append(' — недоступна на плане');
-        else if (!m.free) button.append(` — лимит ${m.cap} в день`);
+        if (m.free) button.append(el('span', 'model-free', 'Free'));
+        else button.append(m.cap ? `  —  лимит ${m.cap} в день` : '  —  недоступна на плане');
         if (m.vision) button.append(el('span', 'model-vision', 'Картинки'));
-        if (!m.free) {
-          const price = modelPrices.format(m.outputPrice);
-          button.append(el('span', 'model-price', `${m.variablePrice ? 'от ' : ''}$${price} за 1 млн токенов ответа`));
-        }
+        if (m.plus) button.append(el('span', 'model-plus', 'Квота моделей Plus'));
         if (m.description) button.append(el('span', 'model-description', m.description));
         button.disabled = !m.cap;
         button.onclick = () => { closeM(); selectModel(m); };
