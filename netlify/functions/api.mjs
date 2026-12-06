@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { MODELS } from '../../lib/models.mjs';
-import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PRO_MODEL_LIMITS, PLANS, effective } from '../../lib/plans.mjs';
+import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PRO_MODEL_LIMITS, REASONING_ALLOWANCES, PLANS, effective } from '../../lib/plans.mjs';
 import { reserveEmail, verifyRegistration } from '../../lib/email-verification.mjs';
 import { googleAuthConfig, verifiedGoogleAccount } from '../../lib/google-auth.mjs';
 import { dailyUsage } from '../../lib/quota.mjs';
@@ -218,6 +218,7 @@ async function me(req) {
     ownerPanel: email === ownerEmail,
     savedChats: p.savedChats,
     pinnedChats: p.pinnedChats,
+    reasoningAllowance: REASONING_ALLOWANCES[plan],
     per,
     until,
     limits: { req: p.req, tok: p.tok, bud: p.bud[per], inTok: p.inTok, maxTok: p.maxTok },
@@ -231,12 +232,13 @@ async function me(req) {
     models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => ({
       id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus), pro: Boolean(m.pro),
       outputPrice: m.output / 1000,
-      reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, separateReplyLimit: m.separateReplyLimit,
+      reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, separateReplyLimit: true,
       vision: Boolean(m.vision),
       cap: m.caps?.[plan] ?? (m.free ? freeLimits.req : m.pro ? proLimits.req : 0),
     })),
     plans: PLANS.map((x, i) => ({
       name: x.name, savedChats: x.savedChats, pinnedChats: x.pinnedChats, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m,
+      reasoningAllowance: REASONING_ALLOWANCES[i],
       quotas: {
         free: FREE_MODEL_LIMITS[i],
         plus: PLUS_MODEL_LIMITS[i],

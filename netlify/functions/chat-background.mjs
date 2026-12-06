@@ -1,5 +1,5 @@
 import { MODELS } from '../../lib/models.mjs';
-import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PRO_MODEL_LIMITS, PLANS, effective } from '../../lib/plans.mjs';
+import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PRO_MODEL_LIMITS, REASONING_ALLOWANCES, PLANS, effective } from '../../lib/plans.mjs';
 import { dailyUsageKeys, reserveQuota, settleQuota } from '../../lib/quota.mjs';
 import { db } from '../../lib/store.mjs';
 import { sessionEmail, validToken } from '../../lib/sessions.mjs';
@@ -14,7 +14,6 @@ const PROVIDERS = {
   gateway: { base: () => 'https://ai-gateway.vercel.sh/v1', key: () => process.env.AI_GATEWAY_API_KEY },
 };
 const REJECTION_STATUSES = new Set([401, 402, 403, 404, 413, 429]);
-const KILO_REASONING_ALLOWANCE = 12288;
 const generationLimitLabels = {
   response: 'Достигнут лимит генерации на один запрос',
   generation: 'Исчерпан общий запас генерации на рассуждения и ответ',
@@ -208,7 +207,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     }
     const rates = ratesFor(selected, inputTokens);
     const effort = selected.reasoningLevels?.includes(reasoning) ? reasoning : selected.reasoningEffort;
-    const reasoningAllowance = selected.separateReplyLimit && effort !== 'none' ? KILO_REASONING_ALLOWANCE : 0;
+    const reasoningAllowance = effort === 'none' || effort === 'off' ? 0 : REASONING_ALLOWANCES[tier];
     const replyLimit = reasoningAllowance ? plan.maxTok : undefined;
     quotaKey = keys.current;
     const reservation = await reserveQuota(store, keys, {
@@ -304,7 +303,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const reasoningText = typeof explanation === 'string' ? explanation.trim() : undefined;
     const unfinishedFence = limit && typeof reply === 'string' && /^[`~]{1,2}$|^(?:`{3,}|~{3,})[\w.+-]*(?:[ \t]+[^\r\n]+)?$/.test(reply.trim());
     if (typeof reply !== 'string' || !reply.trim() || unfinishedFence) {
-      const retryWithoutReasoning = limit === 'generation' && selected.separateReplyLimit && effort !== 'none' &&
+      const retryWithoutReasoning = limit === 'generation' && isKilo && selected.reasoningLevels?.includes('none') &&
         Boolean(reasoningText || charge.reasoningTokens);
       const limitLabel = limit === 'reply' ? 'Достигнут предел видимого ответа' : generationLimitLabels[limit];
       const limitSize = generationCap?.toLocaleString('ru-RU');

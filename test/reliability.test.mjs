@@ -348,10 +348,61 @@ await test('The visible-reply cap preserves Unicode and uses confirmed output to
   assert.equal(limitReplyText('ab🚗cd', 2, 4), 'ab');
 });
 
+await test('The allowance grows by plan across all four pools within the existing daily limits', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const store = db();
+  const address = 'allowance@example.test';
+  const session = await createSession(store, address);
+  const ask = async (model, reasoning) => {
+    const response = await api('chat', { token: session, body: {
+      model, reasoning, messages: [{ role: 'user', content: 'Test' }],
+    } });
+    assert.equal(response.status, 200);
+    await background.at(-1);
+    const { body: job } = await api('job?id=' + response.body.jobId, { token: session });
+    assert.equal(job.status, 'done');
+    return job;
+  };
+  const allowances = [12288, 16384, 18432, 20480];
+  for (const [plan, allowance] of allowances.entries()) {
+    await store.setJSON(`u:${address}`, { plan, per: 'm', until: Date.now() + 864e5 });
+    const { body: profile } = await api('me', { token: session });
+    assert.equal(profile.reasoningAllowance, allowance);
+    assert.deepEqual(profile.plans.map(p => p.reasoningAllowance), allowances);
+    assert.deepEqual([profile.freeLimits.tok, profile.plusLimits.tok, profile.proLimits.tok, profile.limits.tok], [
+      [80000, 45000, 40000, 20000], [200000, 110000, 90000, 100000],
+      [400000, 220000, 180000, 200000], [750000, 380000, 350000, 500000],
+    ][plan]);
+
+    assert.equal((await ask('flint-v1.1', 'medium')).charge.pool, 'free');
+    assert.deepEqual(providerPayload.reasoning, { effort: 'medium' });
+    assert.equal(providerPayload.max_tokens, profile.freeLimits.maxTok + allowance);
+    assert.equal((await ask('gpt-6-luna')).charge.pool, 'plus');
+    assert.equal(coarenaRequests.at(-1).max_tokens, profile.plusLimits.maxTok + allowance);
+    assert.equal((await ask('particle-1')).charge.pool, 'pro');
+    assert.equal(kiloRequests.at(-1).body.max_tokens, profile.proLimits.maxTok + allowance);
+    assert.equal((await ask('mistral-nemo')).charge.pool, 'other');
+    assert.equal(providerPayload.reasoning, undefined);
+    assert.equal(providerPayload.max_tokens, profile.limits.maxTok + allowance);
+    await ask('ling-3.0-flash', 'off');
+    assert.deepEqual(providerPayload.reasoning, { enabled: false });
+    assert.equal(providerPayload.max_tokens, profile.limits.maxTok);
+  }
+  const { current } = dailyUsageKeys(address);
+  const quota = await store.get(current, { type: 'json' });
+  await store.setJSON(`u:${address}`, { plan: 0, per: 'm', until: 0 });
+  await store.setJSON(current, { ...quota, nanos: 7997000 });
+  const last = await ask('mistral-nemo');
+  assert.equal(providerPayload.max_tokens, 49);
+  assert.equal(last.charge.cost, 0.000000879);
+  assert.equal((await api('me', { token: session })).body.usage.c, 0.007997879);
+});
+
 await test('Coarena vision models accept the same inline image path and use the Plus quota', async () => {
   const content = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKUlEQVR4nO3NMQ0AAAgDsElB6qSjgoOkSf9m2lMRCAQCgUAgEAgEX4IFJViAPf9cmWUAAAAASUVORK5CYII=';
   const attachment = { type: 'image', name: 'square.png', content };
   const messages = [{ role: 'user', content: 'Какой цвет на картинке?' }];
+  const requestCount = coarenaRequests.length;
   const { models } = (await api('me', { token })).body;
   assert.deepEqual(models.filter(model => model.plus && model.vision).map(model => model.id), ['gpt-6-luna', 'gemini-3-8-flash']);
 
@@ -376,7 +427,7 @@ await test('Coarena vision models accept the same inline image path and use the 
   const error = (await api('job?id=' + rejected.body.jobId, { token })).body;
   assert.equal(error.status, 'error');
   assert.match(error.error, /не принимает картинки/);
-  assert.equal(coarenaRequests.length, 2);
+  assert.equal(coarenaRequests.length, requestCount + 2);
 });
 
 await test('Chat progresses pending to done and settles the Free pool with the reported token count', async () => {

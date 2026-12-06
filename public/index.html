@@ -939,6 +939,9 @@ function openPlans() {
       if (Number.isInteger(p.pinnedChats)) {
         details.append(el('div', 'plan-quota', `Закреплённые чаты · до ${p.pinnedChats}`));
       }
+      if (Number.isInteger(p.reasoningAllowance)) {
+        details.append(el('div', 'plan-quota', `Запас на рассуждения · до ${p.reasoningAllowance.toLocaleString('ru-RU')} токенов за запрос`));
+      }
       for (const [key, label] of Object.entries(modelGroupLabels)) {
         const quota = p.quotas?.[key];
         if (!quota) continue;
@@ -948,9 +951,8 @@ function openPlans() {
             ? ` · бюджет $${quota.bud.m}/день`
             : ` · бюджет в день $${quota.bud.m} (месячный план) / $${quota.bud.w} (недельный план)`;
         }
-        const output = key === 'pro' ? `предел текста ответа ≈${quota.maxTok}` : `генерация до ${quota.maxTok}`;
         details.append(el('div', 'plan-quota quota-' + key,
-          `${label} · ${text}. Ввод до ${quota.inTok}, ${output} токенов.`));
+          `${label} · ${text}. Ввод до ${quota.inTok}, предел текста ответа ≈${quota.maxTok} токенов.`));
       }
       row.append(marker, details);
       box.append(row);
@@ -1074,7 +1076,6 @@ const reasoningLabels = {
 };
 const reasoningClass = level => 'reasoning-level reasoning-' + level;
 const reasoningWarning = 'Рассуждения и ответ делят один лимит токенов. Модель может израсходовать его до вывода текста. Использованные токены засчитаются.';
-const separateReplyWarning = 'Для рассуждений предусмотрен отдельный запас. Предел текста ответа приблизительный. Дневная квота учитывает весь расход провайдера.';
 
 const reasoningKey = selected => 'kc_reasoning_' + st.email + ':' + selected.id;
 const reasoningPreferences = new Map();
@@ -1101,7 +1102,11 @@ function playReasoningBurst() {
 function openReasoning(selected) {
   const current = preferredReasoning(selected);
   modal('Рассуждения · ' + selected.name, box => {
-    box.append(el('div', 'msg limit-warning', '⚠ ' + (selected.separateReplyLimit ? separateReplyWarning : reasoningWarning)));
+    const reserve = st.reasoningAllowance?.toLocaleString('ru-RU');
+    const warning = reserve
+      ? `Запас на рассуждения · до ${reserve} токенов за запрос в пределах дневной квоты. Предел текста ответа приблизительный.`
+      : reasoningWarning;
+    box.append(el('div', 'msg limit-warning', '⚠ ' + warning));
     const levels = selected.reasoningDefault ? selected.reasoningLevels : ['auto', ...selected.reasoningLevels];
     levels.forEach(level => {
       const button = el('button', 'tbtn ' + reasoningClass(level), (level === current ? '● ' : '') + reasoningLabels[level]);
@@ -1237,6 +1242,10 @@ async function submitAuth(method) {
 }
 
 function quotaText(pool, detailed = false) {
+  if (pool === 'reasoning') {
+    const reserve = st.reasoningAllowance?.toLocaleString('ru-RU');
+    return reserve ? `Запас на рассуждения · до ${reserve} токенов за запрос в пределах дневной квоты.` : '';
+  }
   const [, usageKey, limitsKey] = quotaFields[pool];
   const limits = st[limitsKey];
   const pending = activeRun?.quota;
@@ -1247,9 +1256,7 @@ function quotaText(pool, detailed = false) {
   const budget = limits.bud === undefined ? '' : ` · ${approximate}$${formatCost(usage.c)}/${limits.bud}`;
   let line = `${modelGroupLabels[pool]}${plan} · запросы ${usage.r}/${limits.req} · токены ${approximate}${usage.t}/${limits.tok}${budget} в день`;
   if (!detailed) return line;
-  const output = pool === 'pro' ? `предел текста ответа ≈${limits.maxTok} токенов`
-    : `генерация до ${limits.maxTok} токенов на рассуждения и ответ`;
-  line += `. Сообщение до ${limits.inTok} токенов, ${output}.`;
+  line += `. Сообщение до ${limits.inTok} токенов, предел текста ответа ≈${limits.maxTok} токенов.`;
   if (pool === 'free') line += ' Квота общая для моделей с меткой Free.';
   if (pool === 'pro') line += ' Квота общая для моделей Pro.';
   if (pool === 'plus') {
@@ -1281,9 +1288,9 @@ async function command(line) {
   if (c === '/settings') return openSettings();
   if (c === '/limits') {
     await refresh();
-    for (const limitPool of Object.keys(quotaFields)) {
+    for (const limitPool of [...Object.keys(quotaFields), 'reasoning']) {
       if (!quotaText(limitPool)) continue;
-      const line = { cls: 'quota-' + limitPool, limitPool };
+      const line = { cls: limitPool === 'reasoning' ? 'hint' : 'quota-' + limitPool, limitPool };
       logLines.push(line);
       drawLine(line);
     }
