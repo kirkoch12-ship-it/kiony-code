@@ -207,10 +207,12 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       return;
     }
     dispatched = true;
-    const { response, result } = await fetchForChatJob(store, jobKey, base.replace(/\/+$/, '') + '/chat/completions', {
-      method: 'POST',
+    const { response, result } = await fetchForChatJob(store, jobKey, email, base.replace(/\/+$/, '') + '/chat/completions', {
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify(body),
+      body,
+      mayPublish: (response, modelId) => selected.provider !== 'coarena' ||
+        Boolean((modelId || response.headers.get('x-coarena-model') || response.headers.get('x-coarena-substituted-to')) &&
+          !coarenaSubstitution(response, { model: modelId }, requestedModel)),
     });
     const substitution = selected.provider === 'coarena' ? coarenaSubstitution(response, result, requestedModel) : null;
     const usage = reportedUsage(result?.usage, substitution ? substitution.model : selected);

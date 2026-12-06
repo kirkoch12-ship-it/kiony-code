@@ -274,7 +274,8 @@ async function job(req, cancel = false) {
   const j = cancel ? await cancelChatJob(store, key, email) : await getChatJob(store, key);
   if (!j || j.email !== email) return json(404, { error: 'Нет такого ответа' });
   return json(200, { status: j.status, cancelRequested: j.cancelRequested, reply: j.reply,
-    reasoningText: j.reasoningText, charge: j.charge, error: j.error, limit: j.limit });
+    reasoningText: j.reasoningText, progress: j.cancelRequested ? undefined : j.progress,
+    charge: j.charge, error: j.error, limit: j.limit });
 }
 
 async function code(req) {

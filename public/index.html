@@ -180,6 +180,8 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .reply-reasoning{margin:0 0 10px;padding:8px 10px;border:1px solid #56446b;border-radius:8px;background:#262031;color:#dfc9f5;font: .94em/1.55 system-ui,sans-serif}
 .reply-reasoning summary{cursor:pointer;font-weight:600}
 .reply-reasoning div{margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.reply-preview[hidden],.reply-preview-text[hidden]{display:none}
+.reply-preview-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .reasoning-level{font-weight:600;color:#bac2d0}
 .reasoning-none,.reasoning-off{color:#a4acba}
 .reasoning-on,.reasoning-minimal{color:#a0d9ba}
@@ -520,7 +522,7 @@ function replyCharge(charge) {
     `${label} · ${labels[charge.pool]} · запросы ${charge.requests} · токены ${tokens} · $${cost}`);
 }
 
-function drawLine(m) {
+function drawLine(m, shownReasoning) {
   const d = el('div', 'msg ' + m.cls, m.img ? null : m.text);
   if (m.reasoningLevel) {
     const label = el('span', reasoningClass(m.reasoningLevel), reasoningLabels[m.reasoningLevel]);
@@ -552,7 +554,11 @@ function drawLine(m) {
     addReplyDownloads(d, m);
     d.append(copyReplyButton(m.text));
   }
-  if (m.reasoningText) d.prepend(reasoningDetails(m.reasoningText));
+  if (m.reasoningText) {
+    const details = shownReasoning || reasoningDetails(m.reasoningText);
+    details.lastElementChild.textContent = m.reasoningText;
+    d.prepend(details);
+  }
   if (/^data:image\/(png|jpeg);base64,/.test(m.attachmentPhoto || '')) {
     const photo = el('img', 'attachment-photo');
     photo.src = m.attachmentPhoto;
@@ -563,7 +569,7 @@ function drawLine(m) {
   if (m.charge) d.append(replyCharge(m.charge));
   $('#log').appendChild(d);
 }
-function draw() { $('#log').innerHTML = ''; logLines.forEach(drawLine); $('#log').scrollTop = 1e9; }
+function draw() { $('#log').innerHTML = ''; logLines.forEach(line => drawLine(line)); $('#log').scrollTop = 1e9; }
 const say = (cls, text, offer, selectedModel) => {
   const line = { cls, text, offer, modelName: selectedModel?.name, modelTier: selectedModel && modelTier(selectedModel) };
   logLines.push(line);
@@ -1170,8 +1176,80 @@ function showLimitErrorHelp(message) {
   else if (/^(Дневной лимит приостановлен|Провайдер превысил выделенный лимит)/.test(message)) showLimitWarning('Расход провайдера вышел за выделенный лимит. Дождись обновления дневных лимитов.');
 }
 
+function replyPreview(waiting) {
+  const box = el('div', 'msg reply-preview');
+  const details = reasoningDetails('');
+  const thought = details.lastElementChild;
+  const answer = el('div', 'reply-preview-text');
+  const log = $('#log');
+  box.hidden = details.hidden = answer.hidden = true;
+  box.append(details, answer);
+  waiting.after(box);
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  let reasoning = '', reply = '', frame = 0, deadline, finish;
+  let shownReasoning = 0, shownReply = 0;
+  let startedAnswer = false;
+
+  function advance(text, visible) {
+    if (motion.matches) return text.length;
+    const end = Math.min(text.length, visible + Math.max(2, Math.ceil((text.length - visible) / 14)));
+    return /[\uD800-\uDBFF]/.test(text[end - 1] || '') ? Math.min(text.length, end + 1) : end;
+  }
+
+  function draw(immediately = false) {
+    frame = 0;
+    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 100;
+    if (reasoning) {
+      if (details.hidden && !startedAnswer) details.open = true;
+      details.hidden = false;
+      shownReasoning = startedAnswer || immediately ? reasoning.length : advance(reasoning, shownReasoning);
+      thought.textContent = reasoning.slice(0, shownReasoning);
+    }
+    if (reply && shownReasoning >= reasoning.length) {
+      if (!startedAnswer) {
+        startedAnswer = true;
+        details.open = false;
+        answer.hidden = false;
+      }
+      shownReply = immediately ? reply.length : advance(reply, shownReply);
+      answer.textContent = reply.slice(0, shownReply);
+    }
+    if (atBottom) log.scrollTop = log.scrollHeight;
+    if (shownReasoning < reasoning.length || shownReply < reply.length) {
+      frame = requestAnimationFrame(() => draw());
+    } else finish?.();
+  }
+
+  function update(progress) {
+    const nextReasoning = progress.reasoningText || '', nextReply = progress.reply || '';
+    if (!finish && reasoning === nextReasoning && reply === nextReply) return;
+    reasoning = nextReasoning;
+    reply = nextReply;
+    if (!reasoning && !reply) return finish?.();
+    waiting.hidden = true;
+    box.hidden = false;
+    if (!frame) draw();
+  }
+
+  return {
+    update,
+    complete: progress => new Promise(resolve => {
+      finish = () => { clearTimeout(deadline); finish = undefined; resolve(); };
+      deadline = setTimeout(() => { cancelAnimationFrame(frame); draw(true); }, 2000);
+      update(progress);
+    }),
+    details: () => details.hidden ? undefined : details,
+    remove() {
+      cancelAnimationFrame(frame);
+      box.remove();
+      finish?.();
+    },
+  };
+}
+
 function stopGeneration() {
-  if (!activeRun || activeRun.finished) return;
+  if (!activeRun) return;
+  if (activeRun.finished) { activeRun.preview.remove(); return; }
   activeRun.cancelRequested = true;
   activeRun.stopLine.textContent = '■ Останавливаю…';
   activeRun.stopLine.disabled = true;
@@ -1204,7 +1282,8 @@ async function run(text) {
   stopLine.type = 'button';
   stopLine.onclick = stopGeneration;
   $('#log').appendChild(stopLine);
-  const currentRun = { stopLine, cancelRequested: false, finished: false };
+  const preview = replyPreview(sp);
+  const currentRun = { stopLine, preview, cancelRequested: false, finished: false };
   activeRun = currentRun;
   try {
     const level = preferredReasoning(selected);
@@ -1212,7 +1291,7 @@ async function run(text) {
     const query = '?id=' + encodeURIComponent(jobId);
     let res;
     for (;;) {
-      if (!currentRun.cancelRequested || res?.cancelRequested) await sleep(1500);
+      if (!currentRun.cancelRequested || res?.cancelRequested) await sleep(850);
       const cancelling = currentRun.cancelRequested && !res?.cancelRequested;
       try {
         res = cancelling ? await call('/job/cancel' + query, {}) : await call('/job' + query);
@@ -1222,6 +1301,7 @@ async function run(text) {
         continue;
       }
       if (res.status !== 'pending') break;
+      if (res.progress && !currentRun.cancelRequested && hist === requestHistory) preview.update(res.progress);
       if (Date.now() - t0 > 170000) throw new Error('Истекло время ожидания ответа. Выбери другую модель: /models');
     }
     currentRun.finished = true;
@@ -1239,10 +1319,13 @@ async function run(text) {
       return;
     }
     if (res.status === 'error') {
+      if (res.reasoningText && !currentRun.cancelRequested) await preview.complete({ reasoningText: res.reasoningText });
+      if (hist !== requestHistory) return;
+      preview.remove();
       if (res.reasoningText || res.charge) {
         const line = { cls: 'sys', text: '', reasoningText: res.reasoningText, charge: res.charge };
         logLines.push(line);
-        drawLine(line);
+        drawLine(line, preview.details());
       }
       throw new Error(res.error);
     }
@@ -1261,11 +1344,15 @@ async function run(text) {
         fileText = previousText + suffix;
       }
     }
+    if (!currentRun.cancelRequested) await preview.complete(res);
+    if (hist !== requestHistory) return;
+    if (preview.details() && currentRun.cancelRequested) preview.details().open = false;
+    preview.remove();
     hist.push({ role: 'assistant', content: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge });
     sp.remove();
     const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge };
     logLines.push(replyLine);
-    drawLine(replyLine);
+    drawLine(replyLine, preview.details());
     $('#log').scrollTop = 1e9;
     if (res.limit === 'tokens') showLimitWarning('Ответ остановлен на доступном остатке токенов на сегодня. ' + dailyLimitHelp, 'tokens');
     if (res.limit === 'budget') showLimitWarning('Ответ остановлен на доступном денежном остатке на сегодня. ' + dailyLimitHelp, 'budget');
@@ -1282,6 +1369,7 @@ async function run(text) {
     clearInterval(tick);
     sp.remove();
     stopLine.remove();
+    preview.remove();
     activeRun = null;
     try {
       st = await call('/me');

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { readCompletionStream } from '../lib/provider-stream.mjs';
 
 const email = 'audit-user@example.test';
 const records = new Map();
@@ -10,6 +12,7 @@ let providerMode = 'reply';
 let providerPayload;
 let providerWait;
 let providerStarted;
+let stream;
 let providerCalls = 0;
 let catalogWait;
 let catalogStarted;
@@ -75,6 +78,13 @@ globalThis.fetch = async (input, options = {}) => {
     if (providerMode === 'timeout') throw new DOMException('fixture timeout', 'TimeoutError');
     if (providerMode === 'abortable') await new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }));
     if (providerWait) await providerWait;
+    if (providerMode === 'streaming') return new Response(new ReadableStream({ start(controller) {
+      stream = controller;
+      options.signal.addEventListener('abort', () => controller.error(options.signal.reason), { once: true });
+    } }), { headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
+    if (providerMode === 'no-stream' && providerPayload.stream) {
+      return Response.json({ error: { message: 'This model does not support streaming' } }, { status: 422 });
+    }
     if (providerMode === 'rate-limit') return Response.json({ error: { message: 'busy' } }, { status: 429 });
     return Response.json({ usage: { prompt_tokens: 21, completion_tokens: 9, total_tokens: 30 }, choices: [{ message: { content: 'Готово', reasoning_content: 'Проверка' }, finish_reason: 'stop' }] });
   }
@@ -259,6 +269,86 @@ await test('Cloud history is opt-in and isolated by account, with conflict-safe 
   assert.equal((await api('history', { token, body: { action: 'delete', id: first.id, revision: revised.revision } })).status, 200);
   assert.equal((await api('history', { token, body: update })).status, 409);
   assert.deepEqual((await api('history', { token })).body.chats, []);
+});
+
+const event = value => Buffer.from(`data: ${typeof value === 'string' ? value : JSON.stringify(value)}\r\n\r\n`);
+const chunk = delta => ({ model: 'recursive/flint-v1.1', choices: [{ index: 0, delta }] });
+
+await test('Model reasoning and reply are exposed before job completion, then usage is settled once', { timeout: 6000 }, async () => {
+  providerMode = 'streaming';
+  const providerIsRunning = new Promise(resolve => { providerStarted = resolve; });
+  const { id, work } = await startChat();
+  await providerIsRunning;
+  providerStarted = undefined;
+  assert.deepEqual(providerPayload.stream_options, { include_usage: true });
+  assert.equal(providerPayload.stream, true);
+  const waitForUpdate = async predicate => {
+    for (let step = 0; step < 40; step++) {
+      const job = (await api(jobPath(id), { token })).body;
+      if (predicate(job.progress)) return job;
+      await delay(20);
+    }
+    assert.fail('The expected stream update was not published');
+  };
+  try {
+    const reasoning = event(chunk({ reasoning_content: 'Сначала разберу задачу' }));
+    const cut = reasoning.indexOf(Buffer.from('С')) + 1;
+    stream.enqueue(reasoning.subarray(0, cut));
+    stream.enqueue(reasoning.subarray(cut));
+    const first = await waitForUpdate(progress => progress?.reasoningText);
+    assert.equal(first.status, 'pending');
+    assert.deepEqual(first.progress, { reply: '', reasoningText: 'Сначала разберу задачу' });
+    assert.equal((await api(jobPath(id), { token: otherToken })).status, 404);
+    await delay(775);
+    stream.enqueue(event(chunk({ content: 'Часть ответа' })));
+    const pending = await waitForUpdate(progress => progress?.reply);
+    assert.equal(pending.status, 'pending');
+    assert.equal(pending.progress.reply, 'Часть ответа');
+    stream.enqueue(event(chunk({ content: '. Готово!' })));
+    stream.enqueue(event({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }));
+    stream.enqueue(event({ choices: [], usage: { prompt_tokens: 35, completion_tokens: 12, total_tokens: 47 } }));
+    stream.enqueue(event('[DONE]'));
+  } finally { stream.close(); }
+  await work;
+  const done = (await api(jobPath(id), { token })).body;
+  assert.deepEqual(done, { status: 'done', reply: 'Часть ответа. Готово!', reasoningText: 'Сначала разберу задачу',
+    charge: { pool: 'free', requests: 1, tokens: 47, cost: 0 } });
+});
+
+await test('Cancellation closes an active SSE body and leaves a terminal job with its charge', { timeout: 6000 }, async () => {
+  providerMode = 'streaming';
+  const providerIsRunning = new Promise(resolve => { providerStarted = resolve; });
+  const { id, work } = await startChat();
+  await providerIsRunning;
+  providerStarted = undefined;
+  stream.enqueue(event(chunk({ reasoning_content: 'Thinking' })));
+  assert.equal((await api(jobPath(id, true), { token, body: {} })).body.cancelRequested, true);
+  await work;
+  const cancelled = (await api(jobPath(id), { token })).body;
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.progress, undefined);
+  assert.equal(cancelled.charge.reserved, true);
+});
+
+await test('An explicit rejection of streaming falls back to JSON using one reservation', async () => {
+  providerMode = 'no-stream';
+  const before = providerCalls;
+  const { id, work } = await startChat();
+  await work;
+  assert.equal(providerCalls - before, 2);
+  assert.equal(providerPayload.stream, undefined);
+  assert.deepEqual((await api(jobPath(id), { token })).body, { status: 'done', reply: 'Готово', reasoningText: 'Проверка',
+    charge: { pool: 'free', requests: 1, tokens: 30, cost: 0 } });
+});
+
+await test('A truncated SSE response is not mistaken for a completed reply', async () => {
+  const body = new ReadableStream({ start(controller) {
+    controller.enqueue(event(chunk({ content: 'Partial reply' })));
+    controller.close();
+  } });
+  const completion = await readCompletionStream(body);
+  assert.equal(completion.choices[0].message.content, 'Partial reply');
+  assert.ok(completion.error);
 });
 
 await test('Expired sessions are refused and logout revokes new and legacy tokens at the server', async context => {
