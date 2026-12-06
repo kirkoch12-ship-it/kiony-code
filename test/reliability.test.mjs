@@ -130,6 +130,25 @@ await test('WorkOS registration stores an account and the returned session resol
   assert.equal((await api('owner/accounts', { token, body: {} })).status, 403);
 });
 
+await test('The model catalog orders Free by capability and paid pools by output price', async () => {
+  const previousKey = process.env.MODELSCOPE_API_KEY;
+  process.env.MODELSCOPE_API_KEY = 'catalog-fixture';
+  try {
+    const { models } = (await api('me', { token })).body;
+    assert.deepEqual(models.map(model => model.id), [
+      'nemotron-3.5-lightning-free', 'tinsel-alpha', 'flint-v1.1', 'beam-contributor',
+      'glm-5.2', 'gpt-6-luna', 'ergo-1-0', 'gemini-3-8-flash',
+      'mistral-nemo', 'ling-3.0-flash', 'qwen3.7-flash', 'mimo-v2.6-flash',
+      'qwen4-35b-a3b', 'claude-haiku-5-5', 'gpt-6-2-sol',
+    ]);
+    assert.equal(models.find(model => model.id === 'qwen3.7-flash').variablePrice, true);
+    assert.equal(models.find(model => model.id === 'glm-5.2').outputPrice, 0);
+  } finally {
+    if (previousKey === undefined) delete process.env.MODELSCOPE_API_KEY;
+    else process.env.MODELSCOPE_API_KEY = previousKey;
+  }
+});
+
 await test('Chat progresses pending to done and settles the Free pool with the reported token count', async () => {
   const start = background.length;
   let release;

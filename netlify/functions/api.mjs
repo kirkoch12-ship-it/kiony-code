@@ -13,9 +13,9 @@ import { chatHistory } from '../../lib/history.mjs';
 export const config = { path: '/api/*' };
 
 const json = (status, body) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
-const priceBand = model => model.free ? 0 : model.output < 200 ? 1 : model.output < 1000 ? 2 : 3;
+const modelGroupRank = model => model.free ? 0 : model.plus ? 1 : 2;
 const orderedModels = Object.entries(MODELS).sort(([, a], [, b]) =>
-  priceBand(a) - priceBand(b) || a.capability - b.capability || a.output - b.output || a.input - b.input
+  modelGroupRank(a) - modelGroupRank(b) || a.output - b.output || a.capability - b.capability || a.input - b.input
 );
 const hashPw = (pw, salt) => crypto.scryptSync(pw, salt, 32).toString('hex');
 const loadUser = email => db().get(`u:${email}`, { type: 'json' });
@@ -224,7 +224,7 @@ async function me(req) {
     plusUsage: { r: plusUsage.r, t: plusUsage.t, c: plusUsage.c },
     models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => ({
       id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus),
-      outputPrice: m.output / 1000,
+      outputPrice: m.output / 1000, variablePrice: Boolean(m.priceTiers?.length),
       reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, vision: Boolean(m.vision),
       cap: m.caps?.[plan] ?? (m.free ? freeLimits.req : 0),
     })),
