@@ -886,17 +886,15 @@ await test('Only one account can claim a code when requests arrive together, and
   assert.deepEqual(await api('code', { token, body: { code: 'RETRY' } }), newer);
 });
 
-await test('Cloud history is opt-in and isolated by account, with conflict-safe updates and deletes', async () => {
+await test('Cloud history saves automatically and is isolated by account, with conflict-safe updates and deletes', async () => {
   const first = { id: 1234, t: 100, title: 'Сохранённый чат', msgs: [
     { role: 'user', content: 'private' },
     { role: 'assistant', content: 'Ответ', charge: { pool: 'pro', requests: 1, tokens: 40, cost: 0 } },
   ] };
-  assert.deepEqual((await api('history', { token })).body, { enabled: false, chats: [] });
-  assert.equal((await api('history', { token, body: { action: 'save', chat: first } })).status, 409);
-  assert.equal((await api('history', { token, body: { action: 'enable' } })).body.enabled, true);
+  assert.deepEqual((await api('history', { token })).body, { enabled: true, chats: [] });
   const saved = (await api('history', { token, body: { action: 'save', chat: first } })).body.chat;
   assert.ok(saved.revision);
-  assert.deepEqual((await api('history', { token: otherToken })).body, { enabled: false, chats: [] });
+  assert.deepEqual((await api('history', { token: otherToken })).body, { enabled: true, chats: [] });
   assert.deepEqual((await api('history', { token })).body.chats, [saved]);
   const change = { ...first, t: 110, title: 'Правка с другого устройства' };
   const update = { action: 'save', chat: change, revision: saved.revision };
@@ -947,13 +945,58 @@ await test('Chat pins use the current plan, preserve chat content, and enforce c
     assert.equal(chats.filter(chat => chat.pinnedAt).length, 1);
     assert.equal(chats.length, 3);
     assert.equal((await pin(chats.find(chat => !chat.pinnedAt).id, true)).status, 409);
-    const full = await callHistory({ action: 'save', chat: archived(1004) });
-    assert.equal(full.status, 409);
-    assert.equal(full.body.code, 'history_limit');
-    assert.equal(full.body.conflict, false);
-    assert.deepEqual((await callHistory()).body.chats, chats);
+    const replacement = await callHistory({ action: 'save', chat: archived(1004) });
+    assert.equal(replacement.status, 200);
+    assert.equal(replacement.body.chats.length, 3);
+    const retained = chats.find(chat => chat.pinnedAt);
+    assert.equal(replacement.body.chats[0].id, retained.id);
+    assert.ok(replacement.body.chats.some(chat => chat.id === 1004));
+    assert.ok(!replacement.body.chats.some(chat => chat.id === chats.at(-1).id));
   } finally {
     await store.setJSON(userKey, original);
+  }
+});
+
+await test('Existing history migrates into the plan cap, and concurrent saves rotate only unpinned chats', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const store = db();
+  const address = 'history-migration@example.test';
+  const session = await createSession(store, address);
+  const historyKey = `history:${address}`;
+  const request = body => api('history', { token: session, body });
+  const chat = (id, extra = {}) => ({ id, t: id, title: `Чат ${id}`, msgs: [{ role: 'user', content: `Сообщение ${id}` }], ...extra });
+  await store.setJSON(historyKey, { chats: [
+    chat(1, { pinnedAt: 100, revision: 'one' }),
+    chat(2, { pinnedAt: 90, revision: 'two' }),
+    ...[3, 4, 5, 6].map(id => chat(id, { revision: String(id) })),
+  ] });
+  const limited = await request();
+  assert.deepEqual(limited.body.chats.map(item => item.id), [1, 6, 5]);
+  assert.deepEqual((await store.get(historyKey, { type: 'json' })).chats, limited.body.chats);
+
+  const migrated = await request({ action: 'sync', chats: [
+    chat(7), chat(8), chat(9), chat(2, { revision: 'two', dirty: true }),
+  ] });
+  assert.deepEqual(migrated.body.chats.map(item => item.id), [1, 9, 8]);
+  assert.deepEqual(await request({ action: 'sync', chats: [chat(7), chat(8), chat(9)] }), migrated);
+  const concurrent = await Promise.all([10, 11].map(id => request({ action: 'save', chat: chat(id) })));
+  assert.ok(concurrent.every(result => result.status === 200 && result.body.chats.length === 3));
+  assert.deepEqual((await request()).body.chats.map(item => item.id), [1, 11, 10]);
+  assert.deepEqual((await store.get(historyKey, { type: 'json' })).chats.map(item => item.id), [1, 11, 10]);
+
+  for (const [plan, saved, pinned] of [[1, 15, 3], [2, 40, 8], [3, 100, 20]]) {
+    await store.setJSON(`u:${address}`, { plan, per: 'm', until: Date.now() + 864e5 });
+    const old = Array.from({ length: saved + 2 }, (_, index) => chat(index + 1, {
+      revision: String(index),
+      ...(index < pinned && { pinnedAt: index + 1 }),
+    }));
+    await store.setJSON(historyKey, { chats: old });
+    const newest = await request({ action: 'save', chat: chat(saved + 3) });
+    assert.equal(newest.status, 200);
+    assert.equal(newest.body.chats.length, saved);
+    assert.equal(newest.body.chats.filter(item => item.pinnedAt).length, pinned);
+    assert.equal(newest.body.chats[pinned].id, saved + 3);
+    assert.deepEqual((await store.get(historyKey, { type: 'json' })).chats, newest.body.chats);
   }
 });
 
