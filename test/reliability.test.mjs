@@ -553,7 +553,8 @@ await test('The allowance grows by plan across all four pools within the existin
   };
   const allowances = [12288, 16384, 18432, 20480];
   for (const [plan, allowance] of allowances.entries()) {
-    await store.setJSON(`u:${address}`, { plan, per: 'm', until: Date.now() + 864e5 });
+    const until = Date.now() + 864e5;
+    await store.setJSON(`u:${address}`, { plan, per: 'm', until });
     const { body: profile } = await api('me', { token: session });
     assert.equal(profile.reasoningAllowance, allowance);
     assert.deepEqual(profile.plans.map(p => p.reasoningAllowance), allowances);
@@ -567,7 +568,13 @@ await test('The allowance grows by plan across all four pools within the existin
     assert.deepEqual([profile.plusLimits.inTok, profile.plusLimits.maxTok, profile.plusLimits.bud], [
       [1000, 6144, 0.016], [2500, 8192, 0.04], [5000, 9728, 0.09], [10000, 10240, 0.2],
     ][plan]);
-    assert.deepEqual(profile.plans.map(p => p.quotas.plus.bud.w), [0.016, 0.06, 0.15, 0.28]);
+    assert.deepEqual(profile.plans.map(p => p.quotas.plus.bud), [0.016, 0.04, 0.09, 0.2].map(bud => ({ m: bud, w: bud })));
+    assert.deepEqual(profile.plans.map(p => p.quotas.other.bud), [0.008, 0.02, 0.04, 0.1].map(bud => ({ m: bud, w: bud })));
+    if (plan > 0) {
+      await store.setJSON(`u:${address}`, { plan, per: 'w', until });
+      const { body: weekly } = await api('me', { token: session });
+      assert.deepEqual(weekly, { ...profile, per: 'w' });
+    }
 
     assert.equal((await ask('flint-v1.1', 'medium')).charge.pool, 'free');
     assert.deepEqual(providerPayload.reasoning, { effort: 'medium' });
@@ -591,6 +598,31 @@ await test('The allowance grows by plan across all four pools within the existin
   assert.equal(providerPayload.max_tokens, 49);
   assert.equal(last.charge.cost, 0.000000879);
   assert.equal((await api('me', { token: session })).body.usage.c, 0.007997879);
+});
+
+await test('Weekly paid pools enforce the same daily budgets as monthly subscriptions', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const store = db();
+  const address = 'weekly-budget@example.test';
+  const session = await createSession(store, address);
+  await store.setJSON(`u:${address}`, { plan: 1, per: 'w', until: Date.now() + 864e5 });
+
+  for (const [pool, model, nanos, budget] of [
+    ['plus', 'gpt-6-luna', 45_000_000, '$0.04'],
+    ['other', 'mistral-nemo', 25_000_000, '$0.02'],
+  ]) {
+    const { current } = dailyUsageKeys(address, pool);
+    await store.setJSON(current, { r: 1, t: 1000, nanos, m: {}, pending: {} });
+    const prevCalls = coarenaRequests.length + providerCalls;
+    const response = await api('chat', { token: session, body: { model, messages: [{ role: 'user', content: 'Test' }] } });
+    assert.equal(response.status, 200);
+    await background.at(-1);
+    const { body: job } = await api('job?id=' + response.body.jobId, { token: session });
+    assert.equal(job.status, 'error');
+    assert.equal(job.error, `Дневного бюджета (${budget}) не хватит на запрос и ответ`);
+    assert.equal(coarenaRequests.length + providerCalls, prevCalls);
+    assert.equal((await store.get(current, { type: 'json' })).nanos, nanos);
+  }
 });
 
 await test('Coarena vision models accept the same inline image path and use the Plus quota', async () => {

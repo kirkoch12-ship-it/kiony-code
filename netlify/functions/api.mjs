@@ -181,10 +181,10 @@ async function ownerAccounts(req) {
       loadUser(address), dailyUsage(address, 'free'), dailyUsage(address, 'plus'), dailyUsage(address, 'pro'), dailyUsage(address),
     ]);
     if (!user) return null;
-    const { plan, per } = effective(user);
+    const { plan } = effective(user);
     const summarize = (usage, limits) => ({
       requests: usage.r, tokens: usage.t, cost: usage.c,
-      requestLimit: limits.req, tokenLimit: limits.tok, budget: limits.bud?.[per],
+      requestLimit: limits.req, tokenLimit: limits.tok, budget: limits.bud,
     });
     return {
       email: address, plan: PLANS[plan].name, verified: user.emailVerified === true,
@@ -197,6 +197,9 @@ async function ownerAccounts(req) {
   return json(200, { total: blobs.length, accounts: accounts.filter(Boolean),
     next: start + entries.length < blobs.length ? start + entries.length : null });
 }
+
+// Keep the plan catalog shape for clients already open during deployment.
+const catalogBudget = budget => ({ m: budget, w: budget });
 
 async function me(req) {
   const email = await userOf(req);
@@ -222,12 +225,12 @@ async function me(req) {
     reasoningAllowance: REASONING_ALLOWANCES[plan],
     per,
     until,
-    limits: { req: p.req, tok: p.tok, bud: p.bud[per], inTok: p.inTok, maxTok: p.maxTok },
+    limits: { req: p.req, tok: p.tok, bud: p.bud, inTok: p.inTok, maxTok: p.maxTok },
     usage: { ...usage, m: { ...usage.m, ...plusUsage.m, ...proUsage.m } },
     freeLimits,
     freeUsage: { r: freeUsage.r, t: freeUsage.t, estimated: freeUsage.estimated },
     plusLimits: {
-      req: plus.req, tok: plus.tok, bud: plus.bud[per], inTok: plus.inTok, maxTok: plus.maxTok,
+      req: plus.req, tok: plus.tok, bud: plus.bud, inTok: plus.inTok, maxTok: plus.maxTok,
       requestBudgetPercent: plus.requestBudgetPercent,
     },
     plusUsage: { r: plusUsage.r, t: plusUsage.t, c: plusUsage.c, estimated: plusUsage.estimated },
@@ -245,13 +248,13 @@ async function me(req) {
       };
     }),
     plans: PLANS.map((x, i) => ({
-      name: x.name, savedChats: x.savedChats, pinnedChats: x.pinnedChats, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m,
+      name: x.name, savedChats: x.savedChats, pinnedChats: x.pinnedChats, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud,
       reasoningAllowance: REASONING_ALLOWANCES[i],
       quotas: {
         free: FREE_MODEL_LIMITS[i],
-        plus: PLUS_MODEL_LIMITS[i],
+        plus: { ...PLUS_MODEL_LIMITS[i], bud: catalogBudget(PLUS_MODEL_LIMITS[i].bud) },
         pro: PRO_MODEL_LIMITS[i],
-        other: { req: x.req, tok: x.tok, inTok: x.inTok, maxTok: x.maxTok, bud: x.bud },
+        other: { req: x.req, tok: x.tok, inTok: x.inTok, maxTok: x.maxTok, bud: catalogBudget(x.bud) },
       },
     })),
   });

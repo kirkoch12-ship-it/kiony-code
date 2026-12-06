@@ -993,11 +993,7 @@ function openPlans() {
         const quota = p.quotas?.[key];
         if (!quota) continue;
         let text = `${quota.req} запросов · ${quota.tok} токенов в день`;
-        if (quota.bud) {
-          text += quota.bud.m === quota.bud.w
-            ? ` · бюджет $${quota.bud.m}/день`
-            : ` · бюджет в день $${quota.bud.m} (месячный план) / $${quota.bud.w} (недельный план)`;
-        }
+        if (quota.bud) text += ` · бюджет $${quota.bud.m}/день`;
         details.append(el('div', 'plan-quota quota-' + key,
           `Модели ${name} · ${text}. Ввод до ${quota.inTok}, предел текста ответа ≈${quota.maxTok} токенов.`));
       }
