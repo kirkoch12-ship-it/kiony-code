@@ -163,7 +163,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const selected = typeof model === 'string' && Object.hasOwn(MODELS, model) ? MODELS[model] : undefined;
     if (!selected) throw new Error('Такой модели нет');
     const { plan: tier, per: period } = effective(await store.get(`u:${email}`, { type: 'json' }));
-    pool = selected.free ? 'free' : selected.plus ? 'plus' : selected.pro ? 'pro' : false;
+    pool = selected.free ? 'free' : selected.plus ? 'plus' : selected.pro ? 'pro' : 'other';
     const keys = dailyUsageKeys(email, pool);
     const freeLimits = selected.free ? FREE_MODEL_LIMITS[tier] : selected.pro ? PRO_MODEL_LIMITS[tier] : null;
     const plan = freeLimits ? { ...freeLimits, bud: { m: 0, w: 0 }, name: PLANS[tier].name }
@@ -189,7 +189,9 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       prepared.at(-1).content += '\nЕсли выдаёшь код для целого файла, помести его в закрытый блок кода и укажи после языка имя файла с расширением. Используй имя из запроса или придумай его по названию проекта, например html star-racer.html.';
     }
     // Bytes bound byte-level tokenization. The extra allowance covers chat framing.
-    const inputTokens = prepared.reduce((tokens, m) => tokens + Buffer.byteLength(m.content) + 16, 32) + (attached?.type === 'image' ? IMAGE_TOKEN_RESERVE : 0);
+    const inputBytes = prepared.reduce((bytes, m) => bytes + Buffer.byteLength(m.content), 0);
+    const imageTokens = attached?.type === 'image' ? IMAGE_TOKEN_RESERVE : 0;
+    const inputTokens = inputBytes + prepared.length * 16 + 32 + imageTokens;
     const requestedModel = selected.upstream || model;
     if (isKilo || (selected.free && selected.provider === 'gateway')) {
       await checkFreePricing(base, requestedModel, selected.provider);
@@ -212,7 +214,18 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const effort = selected.reasoningLevels?.includes(reasoning) ? reasoning : selected.reasoningEffort;
     if (effort === 'on' || effort === 'off') body.reasoning = { enabled: effort === 'on' };
     else if (effort) body.reasoning = { effort };
-    if (!await markChatDispatched(store, jobKey, email)) {
+    const estimatedInput = Math.ceil(inputBytes / 4) + prepared.length * 4 + 8 + imageTokens;
+    const estimateUsage = ({ reply = '', reasoningText = '' }, providerUsage) => {
+      const usage = reportedUsage(providerUsage, selected);
+      const estimatedOutput = Math.ceil((Buffer.byteLength(reply) + Buffer.byteLength(reasoningText)) / 4);
+      const estimatedCost = estimatedInput * rates.input + estimatedOutput * rates.output;
+      return {
+        tokens: usage.tokens || estimatedInput + estimatedOutput,
+        nanos: (usage.tokens ? usage.nanos : undefined) ?? estimatedCost,
+        estimated: !usage.tokens || (rates.output + rates.input > 0 && usage.nanos === undefined),
+      };
+    };
+    if (!await markChatDispatched(store, jobKey, email, { pool, liveUsage: estimateUsage({}) })) {
       await settle({ rejected: true });
       await put({ status: 'cancelled', charge });
       return;
@@ -221,6 +234,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const { response, result } = await fetchForChatJob(store, jobKey, email, base.replace(/\/+$/, '') + '/chat/completions', {
       headers: { 'Content-Type': 'application/json', ...(apiKey && { Authorization: `Bearer ${apiKey}` }) },
       body,
+      estimateUsage,
       mayPublish: (response, modelId) => {
         if (isKilo) return modelId === requestedModel;
         return selected.provider !== 'coarena' ||
@@ -229,7 +243,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       },
     });
     const substitution = selected.provider === 'coarena' ? coarenaSubstitution(response, result, requestedModel) : null;
-    const usage = reportedUsage(result?.usage, substitution ? substitution.model : selected);
+    const usage = reportedUsage(result?.interruption ? undefined : result?.usage, substitution ? substitution.model : selected);
     const kiloCost = isKilo ? Number(result?.usage?.cost) : 0;
     if (Number.isFinite(kiloCost) && kiloCost > 0) usage.nanos = Math.ceil(kiloCost * 1e9);
     const providerError = result?.error?.message;
@@ -243,6 +257,16 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const settled = await settle({ ...usage, rejected });
     if (!settled) throw new Error('Не удалось подтвердить дневной расход');
     if (settled.exceeded) throw new Error('Провайдер превысил выделенный лимит. Ответ остановлен');
+    if (result?.interruption && !substitution && (!isKilo || result.model === requestedModel)) {
+      const message = result.choices[0].message;
+      const reply = message.content.trim() ? message.content : undefined;
+      const error = result.interruption === 'TimeoutError'
+        ? 'Модель начала генерацию, но не завершила ответ за 4 минуты.'
+        : 'Поток прервался до завершения ответа.';
+      await put({ status: 'error', error, charge, reasoningText: message.reasoning_content.trim() || undefined,
+        reply, limit: reply ? 'interrupted' : undefined });
+      return;
+    }
     if (unavailable || !response.ok || result?.error) {
       if (/at capacity|overloaded/i.test(String(providerError)) || response.status === 503) {
         throw new Error('Модель сейчас перегружена. Попробуй чуть позже.');
@@ -275,7 +299,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
         console.error('Kiony Code quota settlement:', settlementError.name);
       }
     }
-    const message = error.name === 'TimeoutError' ? 'Провайдер не ответил вовремя.'
+    const message = error.name === 'TimeoutError' ? 'Провайдер не ответил за 4 минуты.'
       : error.name === 'TypeError' && dispatched ? 'Связь с провайдером прервалась.' : error.message;
     await put({ status: 'error', error: message, charge });
   }

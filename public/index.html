@@ -527,10 +527,17 @@ function reasoningDetails(text) {
 }
 
 const modelGroupLabels = { free: 'Модели Free', plus: 'Модели Plus', pro: 'Модели Pro', other: 'Модели Ultra' };
+const quotaFields = {
+  free: ['#h4', 'freeUsage', 'freeLimits'],
+  plus: ['#h5', 'plusUsage', 'plusLimits'],
+  pro: ['#h6', 'proUsage', 'proLimits'],
+  other: ['#h3', 'usage', 'limits'],
+};
+const formatCost = cost => cost.toFixed(9).replace(/\.?0+$/, '');
 
 function replyCharge(charge) {
   const tokens = charge.tokens.toLocaleString('ru-RU');
-  const cost = charge.cost.toFixed(9).replace(/\.?0+$/, '');
+  const cost = formatCost(charge.cost);
   const label = charge.reserved ? 'Расход с учётом резерва' : 'Расход за запрос';
   return el('div', 'reply-charge quota-' + charge.pool,
     `${label} · ${modelGroupLabels[charge.pool]} · запросы ${charge.requests} · токены ${tokens} · $${cost}`);
@@ -538,6 +545,10 @@ function replyCharge(charge) {
 
 function drawLine(m, shownReasoning) {
   const d = el('div', 'msg ' + m.cls, m.img ? null : m.text);
+  if (m.limitPool) {
+    d.dataset.limitPool = m.limitPool;
+    d.textContent = quotaText(m.limitPool, true);
+  }
   if (m.cls === 'history') renderChatHistory(d);
   if (m.reasoningLevel) {
     const label = el('span', reasoningClass(m.reasoningLevel), reasoningLabels[m.reasoningLevel]);
@@ -786,9 +797,19 @@ function openChat(x) {
   say('hint', `Открыт чат: ${x.title}`);
 }
 
-// Обновить счётчики (запросы, токены, расход) с сервера
+let profileRefresh = 0;
 async function refresh() {
-  try { st = await call('/me'); renderHead(); } catch (e) {}
+  const revision = ++profileRefresh;
+  try {
+    const profile = await call('/me');
+    if (revision === profileRefresh) {
+      st = profile;
+      renderHead();
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -813,19 +834,11 @@ async function call(path, body) {
 
 function renderHead() {
   if (!st) return;
-  const u = st.usage, l = st.limits;
   const selected = st.models.find(m => m.id === model);
   const modelName = selected?.name || model;
   $('#h1').replaceChildren(`${st.planName} · `, el('span', selected ? 'model-accent tier-' + modelTier(selected) : null, modelName));
   $('#h2').textContent = st.email;
-  $('#h3').textContent = `Модели Ultra · запросы ${u.r}/${l.req} · токены ${u.t}/${l.tok} · $${u.c.toFixed(4)}/${l.bud} в день`;
-  $('#h4').hidden = !st.freeLimits;
-  if (st.freeLimits) $('#h4').textContent = freeUsageLine();
-  const separateQuota = separateUsageLine();
-  $('#h5').hidden = !separateQuota;
-  $('#h5').textContent = separateQuota;
-  $('#h6').hidden = !st.proLimits;
-  if (st.proLimits) $('#h6').textContent = proUsageLine();
+  renderQuotaCounters();
   $('#stL').replaceChildren('план ', el('span', 'model-accent tier-' + planTiers[st.planName], st.planName), ' · ',
     el('span', selected ? 'model-accent tier-' + modelTier(selected) : null, modelName));
 }
@@ -1202,20 +1215,39 @@ async function submitAuth(method) {
   }
 }
 
-function separateUsageLine() {
-  const { plusLimits: limits, plusUsage: usage } = st;
+function quotaText(pool, detailed = false) {
+  const [, usageKey, limitsKey] = quotaFields[pool];
+  const limits = st[limitsKey];
+  const pending = activeRun?.quota;
+  const usage = pending?.pool === pool ? pending : st[usageKey];
   if (!limits || !usage) return '';
-  return `Модели Plus · запросы ${usage.r}/${limits.req} · токены ${usage.t}/${limits.tok} · $${usage.c.toFixed(4)}/${limits.bud} в день`;
+  const approximate = usage.estimated ? '≈' : '';
+  const plan = detailed && pool === 'other' ? ` · план ${st.planName}` : '';
+  const budget = limits.bud === undefined ? '' : ` · ${approximate}$${formatCost(usage.c)}/${limits.bud}`;
+  let line = `${modelGroupLabels[pool]}${plan} · запросы ${usage.r}/${limits.req} · токены ${approximate}${usage.t}/${limits.tok}${budget} в день`;
+  if (!detailed) return line;
+  line += `. Сообщение до ${limits.inTok} токенов, ответ до ${limits.maxTok}.`;
+  if (pool === 'free') line += ' Квота общая для моделей с меткой Free.';
+  if (pool === 'pro') line += ' Квота общая для моделей Pro.';
+  if (pool === 'plus') {
+    const names = st.models.filter(m => m.plus).map(m => m.name).join(', ');
+    if (names) line += ' Модели: ' + names + '.';
+  }
+  if (usage.estimated) line += ' ≈ — предварительный расход.';
+  return line;
 }
 
-function freeUsageLine() {
-  const { freeUsage: u, freeLimits: l } = st;
-  return `Модели Free · запросы ${u.r}/${l.req} · токены ${u.t}/${l.tok} в день`;
-}
-
-function proUsageLine() {
-  const { proLimits: l, proUsage: u } = st;
-  return `Модели Pro · запросы ${u.r}/${l.req} · токены ${u.t}/${l.tok} в день`;
+function renderQuotaCounters() {
+  for (const [pool, [selector]] of Object.entries(quotaFields)) {
+    const element = $(selector);
+    const text = quotaText(pool);
+    element.hidden = !text;
+    if (element.textContent !== text) element.textContent = text;
+  }
+  for (const element of $('#log').querySelectorAll('[data-limit-pool]')) {
+    const text = quotaText(element.dataset.limitPool, true);
+    if (element.textContent !== text) element.textContent = text;
+  }
 }
 
 async function command(line) {
@@ -1226,15 +1258,14 @@ async function command(line) {
   if (c === '/settings') return openSettings();
   if (c === '/limits') {
     await refresh();
-    const l = st.limits, u = st.usage;
-    if (st.freeLimits) say('quota-free', `${freeUsageLine()}. Сообщение до ${st.freeLimits.inTok} токенов, ответ до ${st.freeLimits.maxTok}. Квота общая для моделей с меткой Free.`);
-    const separateQuota = separateUsageLine();
-    if (separateQuota) {
-      const names = st.models.filter(m => m.plus).map(m => m.name).join(', ');
-      say('quota-plus', `${separateQuota}. Модели: ${names}. Сообщение до ${st.plusLimits.inTok} токенов, ответ до ${st.plusLimits.maxTok}.`);
+    for (const limitPool of Object.keys(quotaFields)) {
+      if (!quotaText(limitPool)) continue;
+      const line = { cls: 'quota-' + limitPool, limitPool };
+      logLines.push(line);
+      drawLine(line);
     }
-    if (st.proLimits) say('quota-pro', `${proUsageLine()}. Сообщение до ${st.proLimits.inTok} токенов, ответ до ${st.proLimits.maxTok}. Квота общая для моделей Pro.`);
-    return say('quota-other', `Модели Ultra · план ${st.planName} · запросы ${u.r}/${l.req}, токены ${u.t}/${l.tok}, расход $${u.c.toFixed(5)}/${l.bud} в день. Сообщение до ${l.inTok} токенов, ответ до ${l.maxTok}.`);
+    $('#log').scrollTop = 1e9;
+    return;
   }
   if (c === '/model') {
     const m = st.models.find(x => x.id === arg);
@@ -1406,25 +1437,42 @@ async function run(text) {
     const level = preferredReasoning(selected);
     const { jobId } = await call('/chat', { model, messages: hist.slice(-16).map(({ role, content, continuation, fileText }, index, turns) => ({ role, content: index === turns.length - 1 ? content : (fileText || content).slice(0, 120000), continuation })), attachment, reasoning: level === 'auto' ? undefined : level });
     const query = '?id=' + encodeURIComponent(jobId);
+    const deadline = Date.now() + 280000;
     let res;
+    let nextUsagePoll = 0;
     for (;;) {
       if (!currentRun.cancelRequested || res?.cancelRequested) await sleep(850);
       const cancelling = currentRun.cancelRequested && !res?.cancelRequested;
+      const withUsage = Date.now() >= nextUsagePoll;
       try {
-        res = cancelling ? await call('/job/cancel' + query, {}) : await call('/job' + query);
+        const usageQuery = query + (withUsage ? '&usage=1' : '');
+        res = cancelling ? await call('/job/cancel' + usageQuery, {}) : await call('/job' + usageQuery);
       } catch (error) {
-        if (!cancelling || error.status === 401 || Date.now() - t0 > 170000) throw error;
+        if (!cancelling || error.status === 401 || Date.now() > deadline) throw error;
         await sleep(1500);
         continue;
       }
+      if (withUsage) nextUsagePoll = Date.now() + 1600;
+      if (res.usage) {
+        currentRun.quota = res.usage;
+        if (res.status !== 'pending') {
+          const [, key] = quotaFields[res.usage.pool];
+          st[key] = { ...st[key], ...res.usage };
+        }
+        renderQuotaCounters();
+      }
       if (res.status !== 'pending') break;
       if (res.progress && !currentRun.cancelRequested && hist === requestHistory) preview.update(res.progress);
-      if (Date.now() - t0 > 170000) throw new Error('Истекло время ожидания ответа. Выбери другую модель: /models');
+      if (Date.now() > deadline) throw new Error('Истекло время ожидания ответа. Выбери другую модель: /models');
     }
     currentRun.finished = true;
     clearInterval(tick);
     sp.remove();
     stopLine.remove();
+    if (!res.usage) {
+      currentRun.quota = undefined;
+      await refresh();
+    }
     if (hist !== requestHistory) return;
     if (res.status === 'cancelled') {
       requestHistory.pop();
@@ -1435,7 +1483,7 @@ async function run(text) {
       } else say('sys', 'Генерация остановлена.');
       return;
     }
-    if (res.status === 'error') {
+    if (res.status === 'error' && !res.reply) {
       if (res.reasoningText && !currentRun.cancelRequested) await preview.complete({ reasoningText: res.reasoningText });
       if (hist !== requestHistory) return;
       preview.remove();
@@ -1474,6 +1522,10 @@ async function run(text) {
     if (res.limit === 'tokens') showLimitWarning('Ответ остановлен на доступном остатке токенов на сегодня. ' + dailyLimitHelp, 'tokens');
     if (res.limit === 'budget') showLimitWarning('Ответ остановлен на доступном денежном остатке на сегодня. ' + dailyLimitHelp, 'budget');
     if (res.limit === 'response') showLimitWarning('Достигнут предел длины ответа. Попроси продолжить с места остановки.', 'response');
+    if (res.limit === 'interrupted') {
+      say('err', res.error);
+      say('hint', 'Полученная часть ответа сохранена. Можно попросить продолжить с места остановки.');
+    }
     await saveChat();
   } catch (e) {
     if (!currentRun.finished || requestHistory.at(-1)?.role === 'user') requestHistory.pop();
@@ -1488,10 +1540,8 @@ async function run(text) {
     stopLine.remove();
     preview.remove();
     activeRun = null;
-    try {
-      st = await call('/me');
-      renderHead();
-    } catch {
+    if (!await refresh()) {
+      renderQuotaCounters();
       say('hint', 'Не удалось обновить счётчики. Посмотри остаток через /limits.');
     }
   }

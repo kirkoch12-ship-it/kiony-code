@@ -381,7 +381,7 @@ await test('A provider timeout settles the hold once and attaches the reserved c
   await work;
   const job = (await api(jobPath(id), { token })).body;
   assert.equal(job.status, 'error');
-  assert.match(job.error, /не ответил вовремя/);
+  assert.match(job.error, /не ответил за 4 минуты/);
   assert.equal(job.charge.reserved, true);
   const store = db();
   const { current } = dailyUsageKeys(email, 'free');
@@ -527,6 +527,84 @@ await test('Model reasoning and reply are exposed before job completion, then us
   const done = (await api(jobPath(id), { token })).body;
   assert.deepEqual(done, { status: 'done', reply: 'Часть ответа. Готово!', reasoningText: 'Сначала разберу задачу',
     charge: { pool: 'free', requests: 1, tokens: 47, cost: 0 } });
+});
+
+await test('A live paid quota replaces the reservation with progress and reconciles to provider usage', { timeout: 6000 }, async () => {
+  providerMode = 'streaming';
+  const baseline = (await api('me', { token })).body.usage;
+  const providerIsRunning = new Promise(resolve => { providerStarted = resolve; });
+  const request = await api('chat', { token, body: { ...message, model: 'mistral-nemo' } });
+  const work = background.at(-1);
+  await providerIsRunning;
+  providerStarted = undefined;
+  const path = jobPath(request.body.jobId) + '&usage=1';
+  const read = async () => (await api(path, { token })).body;
+  const waitForUsage = async predicate => {
+    for (let step = 0; step < 40; step++) {
+      const job = await read();
+      if (predicate(job)) return job.usage;
+      await delay(20);
+    }
+    assert.fail('The expected usage update was not published');
+  };
+  const first = (await read()).usage;
+  try {
+    assert.equal(first.pool, 'other');
+    assert.equal(first.r, baseline.r + 1);
+    assert.equal(first.estimated, true);
+    stream.enqueue(event(chunk({ reasoning_content: 'Сначала разберу задачу. '.repeat(8) })));
+    const reasoning = await waitForUsage(job => job.progress?.reasoningText);
+    assert.ok(reasoning.t > first.t && reasoning.c > first.c);
+    const { usage: reserved } = (await api('me', { token })).body;
+    assert.ok(reserved.t > reasoning.t && reserved.c > reasoning.c);
+    await delay(775);
+    stream.enqueue(event({ choices: [], usage: { prompt_tokens: 8, completion_tokens: 3, total_tokens: 11 } }));
+    const reported = await waitForUsage(job => job.usage?.estimated === false);
+    assert.equal(reported.t, baseline.t + 11);
+    assert.equal(reported.c, (Math.round(baseline.c * 1e9) + 322) / 1e9);
+    stream.enqueue(event(chunk({ content: 'Готово.' })));
+    stream.enqueue(event({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }));
+    stream.enqueue(event({ choices: [], usage: { prompt_tokens: 35, completion_tokens: 12, total_tokens: 47 } }));
+    stream.enqueue(event('[DONE]'));
+  } finally {
+    stream.close();
+    await work;
+  }
+  const done = await read();
+  assert.equal(done.status, 'done');
+  assert.equal(done.charge.cost, 0.000001375);
+  assert.deepEqual(done.usage, { pool: 'other', r: baseline.r + 1, t: baseline.t + 47,
+    c: (Math.round(baseline.c * 1e9) + 1375) / 1e9, estimated: false });
+});
+
+await test('A timeout after streaming preserves reasoning and any reply already received', { timeout: 6000 }, async () => {
+  providerMode = 'streaming';
+  for (const reply of ['', 'Незавершённый ответ']) {
+    const providerIsRunning = new Promise(resolve => { providerStarted = resolve; });
+    const { id, work } = await startChat();
+    await providerIsRunning;
+    providerStarted = undefined;
+    const path = jobPath(id);
+    stream.enqueue(event(chunk({ reasoning_content: 'Рассуждение', content: reply })));
+    try {
+      for (let step = 0; step < 40; step++) {
+        if ((await api(path, { token })).body.progress?.reasoningText) break;
+        await delay(20);
+      }
+      assert.equal((await api(path, { token })).body.progress?.reasoningText, 'Рассуждение');
+    } finally {
+      stream.error(new DOMException('fixture timeout', 'TimeoutError'));
+      await work;
+    }
+    const { body: job } = await api(path + '&usage=1', { token });
+    assert.equal(job.status, 'error');
+    assert.match(job.error, /не завершила ответ за 4 минуты/);
+    assert.equal(job.reasoningText, 'Рассуждение');
+    assert.equal(job.reply, reply || undefined);
+    assert.equal(job.limit, reply ? 'interrupted' : undefined);
+    assert.equal(job.charge.reserved, true);
+    assert.equal(job.usage.estimated, false);
+  }
 });
 
 await test('Cancellation closes an active SSE body and leaves a terminal job with its charge', { timeout: 6000 }, async () => {

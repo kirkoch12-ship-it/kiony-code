@@ -223,11 +223,11 @@ async function me(req) {
     limits: { req: p.req, tok: p.tok, bud: p.bud[per], inTok: p.inTok, maxTok: p.maxTok },
     usage: { ...usage, m: { ...usage.m, ...plusUsage.m, ...proUsage.m } },
     freeLimits,
-    freeUsage: { r: freeUsage.r, t: freeUsage.t },
+    freeUsage: { r: freeUsage.r, t: freeUsage.t, estimated: freeUsage.estimated },
     plusLimits: { req: plus.req, tok: plus.tok, bud: plus.bud[per], inTok: plus.inTok, maxTok: plus.maxTok },
-    plusUsage: { r: plusUsage.r, t: plusUsage.t, c: plusUsage.c },
+    plusUsage: { r: plusUsage.r, t: plusUsage.t, c: plusUsage.c, estimated: plusUsage.estimated },
     proLimits,
-    proUsage: { r: proUsage.r, t: proUsage.t },
+    proUsage: { r: proUsage.r, t: proUsage.t, estimated: proUsage.estimated },
     models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => ({
       id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus), pro: Boolean(m.pro),
       outputPrice: m.output / 1000,
@@ -274,15 +274,20 @@ async function chatStart(req, startChat) {
 async function job(req, cancel = false) {
   const email = await userOf(req);
   if (!email) return json(401, { error: 'Нужен вход' });
-  const id = new URL(req.url).searchParams.get('id') || '';
+  const params = new URL(req.url).searchParams;
+  const id = params.get('id') || '';
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) return json(404, { error: 'Нет такого ответа' });
   const store = db();
   const key = `job:${id}`;
   const j = cancel ? await cancelChatJob(store, key, email) : await getChatJob(store, key);
   if (!j || j.email !== email) return json(404, { error: 'Нет такого ответа' });
+  const pool = j.pool ?? j.charge?.pool;
+  const usage = pool && params.get('usage') === '1'
+    ? await dailyUsage(email, pool, { id, liveUsage: j.liveUsage }).then(totals => ({ pool, ...totals })).catch(() => undefined)
+    : undefined;
   return json(200, { status: j.status, cancelRequested: j.cancelRequested, reply: j.reply,
     reasoningText: j.reasoningText, progress: j.cancelRequested ? undefined : j.progress,
-    charge: j.charge, error: j.error, limit: j.limit });
+    charge: j.charge, error: j.error, limit: j.limit, usage });
 }
 
 async function code(req) {
