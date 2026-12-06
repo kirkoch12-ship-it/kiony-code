@@ -12,6 +12,11 @@ let providerMode = 'reply';
 let providerPayload;
 const coarenaRequests = [];
 const kiloRequests = [];
+const requestyRequests = [];
+const gemmaUpstream = 'google/gemma-4-31b-it';
+let requestyRate = 0;
+let requestyCost = 0;
+let requestyTrial = false;
 const kiloModels = [
   'baidu/ernie-5.5-flash-preview:free', 'particle-ai/particle-1:free',
 ];
@@ -37,7 +42,7 @@ Object.assign(process.env, {
   COARENA_URL: 'https://coarena.ai/api/v1', COARENA_KEY: 'audit-coarena',
   CODE_LIST: '{"RETRY":"2:m","SHARED":"1:w","NEWER":"3:m","LEGACY":"1:w"}',
 });
-for (const name of ['FIREBASE_API_KEY', 'FIREBASE_PROJECT_ID', 'RESEND_API_KEY', 'REGISTRATION_EMAIL_FROM', 'KILO_API_KEY']) delete process.env[name];
+for (const name of ['FIREBASE_API_KEY', 'FIREBASE_PROJECT_ID', 'RESEND_API_KEY', 'REGISTRATION_EMAIL_FROM', 'KILO_API_KEY', 'REQUESTY_API_KEY']) delete process.env[name];
 
 globalThis[Symbol.for('@vercel/request-context')] = { get: () => ({ waitUntil: promise => background.push(promise) }) };
 globalThis.fetch = async (input, options = {}) => {
@@ -82,6 +87,28 @@ globalThis.fetch = async (input, options = {}) => {
     coarenaRequests.push(body);
     return Response.json({ model: body.model, usage: { prompt_tokens: 350, completion_tokens: 12, total_tokens: 362 },
       choices: [{ message: { content: 'На изображении бирюзовый квадрат.' }, finish_reason: 'stop' }] });
+  }
+  if (url.hostname === 'router.requesty.ai') {
+    assert.equal(new Headers(options.headers).get('authorization'), 'Bearer requesty-fixture');
+    if (url.pathname === '/v1/models') {
+      const rates = { input_price: 0, output_price: 0, cached_price: 0 };
+      return Response.json({ data: [{
+        id: gemmaUpstream, api: 'chat', ...rates, supports_vision_inline: true, max_output_tokens: 8192,
+        privacy_comments: requestyTrial ? 'API Trial Terms apply' : 'N/A',
+        pricing: [{ ...rates, output_price: requestyRate }],
+      }] });
+    }
+    assert.equal(url.pathname, '/v1/chat/completions');
+    const body = JSON.parse(options.body);
+    requestyRequests.push(body);
+    const result = [
+      { model: gemmaUpstream, choices: [{ delta: { reasoning_content: 'Проверяю картинку.' } }] },
+      { model: gemmaUpstream, choices: [{ delta: { content: 'На картинке квадрат.' }, finish_reason: 'stop' }] },
+      { model: gemmaUpstream, choices: [], usage: { prompt_tokens: 120, completion_tokens: 20, total_tokens: 140, cost: requestyCost } },
+      '[DONE]',
+    ];
+    return new Response(result.map(chunk => `data: ${typeof chunk === 'string' ? chunk : JSON.stringify(chunk)}\n\n`).join(''),
+      { headers: { 'content-type': 'text/event-stream' } });
   }
   if (url.hostname === 'ai-gateway.kilo.ai') {
     if (url.pathname === '/api/v1/models') {
@@ -191,7 +218,7 @@ await test('The model catalog orders Free by capability and paid pools by output
     assert.deepEqual(models.map(model => model.id), [
       'nemotron-3.5-lightning-free', 'tinsel-alpha', 'flint-v1.1', 'beam-contributor',
       'glm-5.2', 'gpt-6-luna', 'ergo-1-0', 'gemini-3-8-flash',
-      'ernie-5.5-flash-preview', 'particle-1',
+      'ernie-5.5-flash-preview', 'gemma-4-31b-it', 'particle-1',
       'mistral-nemo', 'ling-3.0-flash', 'qwen3.7-flash', 'mimo-v2.6-flash',
       'qwen4-35b-a3b', 'claude-haiku-5-5', 'gpt-6-2-sol',
     ]);
@@ -217,7 +244,7 @@ await test('Kilo uses an independent Pro quota and allows only verified free end
   assert.deepEqual(before.proUsage, { r: 0, t: 0 });
   assert.equal(before.proLimits.req, 15);
   assert.deepEqual(before.plans.map(plan => plan.quotas.pro.req), [15, 30, 60, 100]);
-  assert.deepEqual(before.models.filter(model => model.pro).map(model => [model.id, model.cap]), [
+  assert.deepEqual(before.models.filter(model => model.pro && model.cap).map(model => [model.id, model.cap]), [
     ['ernie-5.5-flash-preview', 15], ['particle-1', 15],
   ]);
 
@@ -270,7 +297,7 @@ await test('Kilo uses an independent Pro quota and allows only verified free end
     assert.equal((await api('me', { token })).status, 401);
     const session = await createSession(db(), email);
     const { models } = (await api('me', { token: session })).body;
-    assert.deepEqual(models.filter(model => model.pro).map(model => model.id), ['ernie-5.5-flash-preview', 'particle-1']);
+    assert.deepEqual(models.filter(model => model.pro && model.cap).map(model => model.id), ['ernie-5.5-flash-preview', 'particle-1']);
     const previewDispatches = kiloRequests.length;
     assert.match((await start('nemotron-3.5-super-vl', { attachment }, session)).error, /Такой модели нет/);
     assert.equal(kiloRequests.length, previewDispatches);
@@ -376,6 +403,70 @@ await test('The visible-reply cap preserves Unicode and uses confirmed output to
   assert.equal(limitReplyText('ab🚗cd', 2), 'ab🚗cd');
   assert.equal(limitReplyText('ab🚗cd', 1, 1), 'ab🚗cd');
   assert.equal(limitReplyText('ab🚗cd', 2, 4), 'ab');
+});
+
+await test('Requesty activates only the verified free Gemma route and keeps it in the Pro quota', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const address = 'requesty@example.test';
+  const session = await createSession(db(), address);
+  const profile = async () => (await api('me', { token: session })).body;
+  const model = async () => (await profile()).models.find(m => m.id === 'gemma-4-31b-it');
+  const attachment = { type: 'image', name: 'square.png',
+    content: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKUlEQVR4nO3NMQ0AAAgDsElB6qSjgoOkSf9m2lMRCAQCgUAgEAgEX4IFJViAPf9cmWUAAAAASUVORK5CYII=' };
+  const ask = async (id = 'gemma-4-31b-it') => {
+    const response = await api('chat', { token: session, body: {
+      model: id, reasoning: 'high', messages: [{ role: 'user', content: 'Опиши картинку.' }], attachment,
+    } });
+    assert.equal(response.status, 200);
+    await background.at(-1);
+    return (await api('job?id=' + response.body.jobId, { token: session })).body;
+  };
+  const disabled = await model();
+  assert.equal(disabled.pro, true);
+  assert.equal(disabled.vision, true);
+  assert.equal(disabled.cap, 0);
+  assert.match(disabled.unavailableReason, /Requesty/);
+  assert.match((await ask()).error, /Требуется подключение Requesty/);
+  assert.match((await ask('nvidia/nemotron-3-ultra-550b-a55b')).error, /Такой модели нет/);
+  assert.equal(requestyRequests.length, 0);
+  assert.deepEqual((await profile()).proUsage, { r: 0, t: 0 });
+
+  process.env.REQUESTY_API_KEY = ' requesty-fixture ';
+  try {
+    const available = await model();
+    assert.equal(available.cap, 15);
+    assert.equal(available.unavailableReason, undefined);
+    assert.deepEqual(available.reasoningLevels, ['high']);
+    const reply = await ask();
+    assert.equal(reply.status, 'done');
+    assert.equal(reply.reply, 'На картинке квадрат.');
+    assert.equal(reply.reasoningText, 'Проверяю картинку.');
+    assert.deepEqual(reply.charge, { pool: 'pro', requests: 1, tokens: 140, cost: 0 });
+    const body = requestyRequests.at(-1);
+    assert.equal(body.model, gemmaUpstream);
+    assert.equal(body.max_tokens, 8192);
+    assert.equal(body.reasoning_effort, 'high');
+    assert.deepEqual(body.messages.at(-1).content[1], { type: 'image_url', image_url: { url: attachment.content } });
+
+    requestyRate = 0.000001;
+    assert.match((await ask()).error, /не удалось подтвердить нулевую цену/);
+    requestyRate = 0;
+    requestyTrial = true;
+    assert.match((await ask()).error, /пробного использования/);
+    requestyTrial = false;
+    assert.equal(requestyRequests.length, 1);
+    assert.deepEqual((await profile()).proUsage, { r: 1, t: 140 });
+
+    requestyCost = 0.000001;
+    assert.match((await ask()).error, /превысил выделенный лимит/);
+    requestyCost = 0;
+    assert.match((await ask()).error, /лимит приостановлен/);
+    assert.equal(requestyRequests.length, 2);
+  } finally {
+    delete process.env.REQUESTY_API_KEY;
+    requestyRate = requestyCost = 0;
+    requestyTrial = false;
+  }
 });
 
 await test('A paid two-phase answer stays within one request and accounts for both provider calls', async () => {

@@ -11,6 +11,7 @@ const PROVIDERS = {
   comet:   { base: () => 'https://api.cometapi.com/v1', key: () => process.env.COMETAPI_KEY },
   coarena: { base: () => process.env.COARENA_URL,       key: () => process.env.COARENA_KEY },
   kilo:    { base: () => 'https://ai-gateway.kilo.ai/api/v1', key: () => process.env.KILO_API_KEY?.trim() },
+  requesty: { base: () => 'https://router.requesty.ai/v1', key: () => process.env.REQUESTY_API_KEY?.trim() },
   gateway: { base: () => 'https://ai-gateway.vercel.sh/v1', key: () => process.env.AI_GATEWAY_API_KEY },
 };
 const REJECTION_STATUSES = new Set([401, 402, 403, 404, 413, 429]);
@@ -20,16 +21,29 @@ const hasAnswer = content => typeof content === 'string' && Boolean(content.trim
 const generationLimitLabels = {
   response: 'Достигнут лимит генерации на один запрос',
   generation: 'Исчерпан общий запас генерации на рассуждения и ответ',
+  provider: 'Достигнут предел генерации у провайдера',
   tokens: 'Достигнут доступный остаток дневной квоты токенов',
   budget: 'Достигнут предел генерации по остатку дневного бюджета',
 };
 
-async function checkFreePricing(base, modelId, provider) {
-  const response = await fetch(base + '/models', { cache: 'no-store', signal: AbortSignal.timeout(5000) }).catch(() => null);
+async function checkFreePricing(base, modelId, provider, apiKey, needsVision) {
+  const headers = provider === 'requesty' ? { Authorization: `Bearer ${apiKey}` } : undefined;
+  const response = await fetch(base + '/models', { headers, cache: 'no-store', signal: AbortSignal.timeout(5000) }).catch(() => null);
   const catalog = response?.ok ? await response.json().catch(() => null) : null;
   const entry = Array.isArray(catalog?.data) && catalog.data.find(model => model.id === modelId);
   const pricing = entry?.pricing;
   const isZero = rate => /^0(?:\.0+)?$/.test(String(rate));
+  if (provider === 'requesty') {
+    if ([401, 403].includes(response?.status)) throw new Error('Requesty отклонил доступ к каталогу. Проверь ключ в настройках проекта.');
+    const freeRates = row => ['input_price', 'output_price', 'cached_price'].every(rate => isZero(row?.[rate]));
+    if (entry?.api !== 'chat' || !freeRates(entry) || !Array.isArray(pricing) || !pricing.length || !pricing.every(freeRates)) {
+      throw new Error('Модель Requesty недоступна: не удалось подтвердить нулевую цену');
+    }
+    if (/trial|non.production/i.test(entry.privacy_comments || '')) throw new Error('Модель Requesty доступна только для пробного использования.');
+    if (!Number.isSafeInteger(entry.max_output_tokens) || entry.max_output_tokens < 1) throw new Error('Requesty не указал предел генерации.');
+    if (needsVision && entry.supports_vision_inline !== true) throw new Error('Requesty сейчас не подтверждает поддержку картинок у этой модели.');
+    return entry.max_output_tokens;
+  }
   if (provider === 'kilo') {
     if (!modelId.endsWith(':free') || entry?.isFree !== true ||
         !isZero(pricing?.prompt) || !isZero(pricing?.completion) ||
@@ -130,7 +144,7 @@ function ratesFor(model, inputTokens) {
   return model.priceTiers?.find(tier => inputTokens >= tier.minInput) || model;
 }
 
-function reportedUsage(usage, model, isKilo = false) {
+function reportedUsage(usage, model, reportsCost = false) {
   const input = tokenCount(usage?.prompt_tokens);
   const output = tokenCount(usage?.completion_tokens);
   const total = tokenCount(usage?.total_tokens);
@@ -138,8 +152,8 @@ function reportedUsage(usage, model, isKilo = false) {
   const tokens = complete ? Math.max(total ?? 0, input + output) : total;
   const outputTokens = complete ? tokens - input : output;
   const rates = complete && model && ratesFor(model, input);
-  const kiloCost = isKilo ? Number(usage?.cost) : 0;
-  const nanos = Number.isFinite(kiloCost) && kiloCost > 0 ? Math.ceil(kiloCost * 1e9)
+  const providerCost = reportsCost ? Number(usage?.cost) : 0;
+  const nanos = Number.isFinite(providerCost) && providerCost > 0 ? Math.ceil(providerCost * 1e9)
     : rates ? input * rates.input + outputTokens * rates.output : undefined;
   return { tokens, inputTokens: input, outputTokens, nanos };
 }
@@ -190,6 +204,9 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const provider = PROVIDERS[selected.provider];
     const base = provider.base(), apiKey = provider.key();
     const isKilo = selected.provider === 'kilo';
+    const isRequesty = selected.provider === 'requesty';
+    const checksModelIdentity = isKilo || isRequesty;
+    if (isRequesty && !apiKey) throw new Error('Требуется подключение Requesty.');
     if (!base || (!apiKey && !isKilo)) throw new Error('Модель пока недоступна из-за настроек сайта.');
 
     const prepared = prepareMessages(messages, plan.inTok, selected.historyAsTranscript);
@@ -210,9 +227,8 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const imageTokens = attached?.type === 'image' ? IMAGE_TOKEN_RESERVE : 0;
     const inputTokens = inputBytes + prepared.length * 16 + 32 + imageTokens;
     const requestedModel = selected.upstream || model;
-    if (isKilo || (selected.free && selected.provider === 'gateway')) {
-      await checkFreePricing(base, requestedModel, selected.provider);
-    }
+    const providerOutputCap = checksModelIdentity || (selected.free && selected.provider === 'gateway')
+      ? await checkFreePricing(base, requestedModel, selected.provider, apiKey, attached?.type === 'image') : undefined;
     const rates = ratesFor(selected, inputTokens);
     const effort = selected.reasoningLevels?.includes(reasoning) ? reasoning : selected.reasoningEffort;
     const reasoningAllowance = effort === 'none' || effort === 'off' ? 0 : REASONING_ALLOWANCES[tier];
@@ -222,7 +238,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     quotaKey = keys.current;
     const reservation = await reserveQuota(store, keys, {
       jobId, modelId: model, model: { name: selected.name, input: rates.input, output: rates.output },
-      plan, period, cap, inputTokens, reasoningAllowance, staged,
+      plan, period, cap, inputTokens, reasoningAllowance, staged, providerOutputCap,
     });
     if (!reservation) return;
 
@@ -234,11 +250,12 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     }
     const firstCap = reservation.followUpInput ? reservation.maxOutput - plan.maxTok : reservation.maxOutput;
     const body = { model: requestedModel, messages: prepared, [outputLimitParam]: firstCap };
-    if (effort === 'on' || effort === 'off') body.reasoning = { enabled: effort === 'on' };
+    if (isRequesty && effort) body.reasoning_effort = effort;
+    else if (effort === 'on' || effort === 'off') body.reasoning = { enabled: effort === 'on' };
     else if (effort) body.reasoning = { effort };
     const estimatedInput = Math.ceil(inputBytes / 4) + prepared.length * 4 + 8 + imageTokens;
     const estimateUsage = ({ reply = '', reasoningText = '' }, providerUsage) => {
-      const usage = reportedUsage(providerUsage, selected);
+      const usage = reportedUsage(providerUsage, selected, checksModelIdentity);
       const estimatedOutput = Math.ceil((Buffer.byteLength(reply) + Buffer.byteLength(reasoningText)) / 4);
       const estimatedCost = estimatedInput * rates.input + estimatedOutput * rates.output;
       return {
@@ -258,7 +275,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
         headers: { 'Content-Type': 'application/json', ...(apiKey && { Authorization: `Bearer ${apiKey}` }) },
         body: payload, deadline, replyLimit, estimateUsage, reasoningLimit: reasoningAllowance,
         mayPublish: (response, modelId) => {
-          if (isKilo) return modelId === requestedModel;
+          if (checksModelIdentity) return modelId === requestedModel;
           return selected.provider !== 'coarena' ||
             Boolean((modelId || response.headers.get('x-coarena-model') || response.headers.get('x-coarena-substituted-to')) &&
               !coarenaSubstitution(response, { model: modelId }, requestedModel));
@@ -311,7 +328,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     }
     const substitution = selected.provider === 'coarena' ? coarenaSubstitution(response, result, requestedModel) : null;
     const report = result?.interruption ? { cost: result.usage?.cost } : result?.usage;
-    const usage = reportedUsage(report, substitution ? substitution.model : selected, isKilo);
+    const usage = reportedUsage(report, substitution ? substitution.model : selected, checksModelIdentity);
     const providerError = result?.error?.message;
     const unavailable = selected.provider === 'comet' && (
       (response.status === 503 && result?.error?.code === 'model_not_found') ||
@@ -330,7 +347,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const settled = await settle(totalUsage);
     if (!settled) throw new Error('Не удалось подтвердить дневной расход');
     if (settled.exceeded) throw new Error('Провайдер превысил выделенный лимит. Ответ остановлен');
-    if (result?.interruption && !substitution && (!isKilo || result.model === requestedModel)) {
+    if (result?.interruption && !substitution && (!checksModelIdentity || result.model === requestedModel)) {
       const message = result.choices[0].message;
       const reply = message.content.trim() ? limitReplyText(message.content, replyLimit) : previousReply;
       const error = result.interruption === 'RuntimeDeadline' ? 'Сервер достиг предела времени обработки.'
@@ -349,7 +366,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       if (response.status === 400 || response.status === 422) throw new Error('Модель отклонила запрос. Попробуй сократить сообщение или проверить вложение.');
       throw new Error('Не удалось получить ответ модели. Попробуй чуть позже.');
     }
-    if (substitution || (isKilo && result?.model !== requestedModel)) throw new Error('Ответ получен от другой модели. Попробуй ещё раз или выбери другую через /models.');
+    if (substitution || (checksModelIdentity && result?.model !== requestedModel)) throw new Error('Ответ получен от другой модели. Попробуй ещё раз или выбери другую через /models.');
 
     const choice = result?.choices?.[0];
     const content = choice?.message?.content;

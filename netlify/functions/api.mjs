@@ -206,6 +206,7 @@ async function me(req) {
   const freeLimits = FREE_MODEL_LIMITS[plan];
   const plus = PLUS_MODEL_LIMITS[plan];
   const proLimits = PRO_MODEL_LIMITS[plan];
+  const requestyConfigured = Boolean(process.env.REQUESTY_API_KEY?.trim());
   const [usage, freeUsage, plusUsage, proUsage] = await Promise.all([
     dailyUsage(email),
     dailyUsage(email, true),
@@ -229,13 +230,17 @@ async function me(req) {
     plusUsage: { r: plusUsage.r, t: plusUsage.t, c: plusUsage.c, estimated: plusUsage.estimated },
     proLimits,
     proUsage: { r: proUsage.r, t: proUsage.t, estimated: proUsage.estimated },
-    models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => ({
-      id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus), pro: Boolean(m.pro),
-      outputPrice: m.output / 1000,
-      reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, separateReplyLimit: true,
-      vision: Boolean(m.vision),
-      cap: m.caps?.[plan] ?? (m.free ? freeLimits.req : m.pro ? proLimits.req : 0),
-    })),
+    models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => {
+      const needsRequesty = m.provider === 'requesty' && !requestyConfigured;
+      return {
+        id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus), pro: Boolean(m.pro),
+        outputPrice: m.output / 1000,
+        reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, separateReplyLimit: true,
+        vision: Boolean(m.vision),
+        cap: needsRequesty ? 0 : m.caps?.[plan] ?? (m.free ? freeLimits.req : m.pro ? proLimits.req : 0),
+        unavailableReason: needsRequesty ? 'Требуется подключение Requesty' : undefined,
+      };
+    }),
     plans: PLANS.map((x, i) => ({
       name: x.name, savedChats: x.savedChats, pinnedChats: x.pinnedChats, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m,
       reasoningAllowance: REASONING_ALLOWANCES[i],

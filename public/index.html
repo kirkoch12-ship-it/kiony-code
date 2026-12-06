@@ -905,7 +905,7 @@ function openModels() {
         const button = el('button', 'tbtn model-option tier-' + tier, `${selected ? '● ' : ''}${m.name}`);
         if (selected) button.setAttribute('aria-current', 'true');
         if (m.free) button.append(el('span', 'model-free', 'Free'));
-        else if (!m.cap) button.append('  —  недоступна на плане');
+        else if (!m.cap) button.append(`  —  ${m.unavailableReason || 'недоступна на плане'}`);
         else if (!m.pro) button.append(`  —  лимит ${m.cap} в день`);
         if (m.vision) button.append(el('span', 'model-vision', 'Картинки'));
         if (quota === 'plus' || quota === 'pro') {
@@ -1300,7 +1300,7 @@ async function command(line) {
   if (c === '/model') {
     const m = st.models.find(x => x.id === arg);
     if (!m) return say('err', 'Нет такой модели. Открой /models');
-    if (!m.cap) return say('err', `${m.name} недоступна на плане ${st.planName}`);
+    if (!m.cap) return say('err', m.unavailableReason || `${m.name} недоступна на плане ${st.planName}`);
     return selectModel(m);
   }
   if (c === '/code') {
@@ -1557,6 +1557,7 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
     if (res.limit === 'response') showLimitWarning(`Достигнут лимит генерации на один запрос${cap}. Попроси продолжить с места остановки.`, 'response');
     if (res.limit === 'reply') showLimitWarning(`Достигнут предел текста ответа (≈${res.generationCap.toLocaleString('ru-RU')} токенов). Попроси продолжить с места остановки.`, 'response');
     if (res.limit === 'generation') showLimitWarning(`Исчерпан общий запас генерации на рассуждения и ответ${cap}. Попроси продолжить с места остановки.`, 'response');
+    if (res.limit === 'provider') showLimitWarning(`Достигнут предел генерации у провайдера${cap}. Попроси продолжить с места остановки.`);
     if (res.limit === 'interrupted') {
       say('err', res.error);
       say('hint', 'Полученная часть ответа сохранена. Можно попросить продолжить с места остановки.');
