@@ -3,7 +3,7 @@ import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PRO_MODEL_LIMITS, REASONING_ALLOW
 import { dailyUsageKeys, reserveQuota, settleQuota } from '../../lib/quota.mjs';
 import { db } from '../../lib/store.mjs';
 import { sessionEmail, validToken } from '../../lib/sessions.mjs';
-import { claimChatJob, fetchForChatJob, finishChatJob, markChatDispatched } from '../../lib/chat-jobs.mjs';
+import { chatRuntimeMs, claimChatJob, fetchForChatJob, finishChatJob, markChatDispatched } from '../../lib/chat-jobs.mjs';
 import { limitReplyText } from '../../lib/provider-stream.mjs';
 
 const PROVIDERS = {
@@ -14,6 +14,9 @@ const PROVIDERS = {
   gateway: { base: () => 'https://ai-gateway.vercel.sh/v1', key: () => process.env.AI_GATEWAY_API_KEY },
 };
 const REJECTION_STATUSES = new Set([401, 402, 403, 404, 413, 429]);
+const isLengthLimited = reason => reason === 'length' || reason === 'max_tokens';
+const hasAnswer = content => typeof content === 'string' && Boolean(content.trim())
+  && !/^[`~]{1,2}$|^(?:`{3,}|~{3,})[\w.+-]*(?:[ \t]+[^\r\n]+)?$/.test(content.trim());
 const generationLimitLabels = {
   response: 'Достигнут лимит генерации на один запрос',
   generation: 'Исчерпан общий запас генерации на рассуждения и ответ',
@@ -127,15 +130,18 @@ function ratesFor(model, inputTokens) {
   return model.priceTiers?.find(tier => inputTokens >= tier.minInput) || model;
 }
 
-function reportedUsage(usage, model) {
+function reportedUsage(usage, model, isKilo = false) {
   const input = tokenCount(usage?.prompt_tokens);
   const output = tokenCount(usage?.completion_tokens);
   const total = tokenCount(usage?.total_tokens);
-  if (input === undefined || output === undefined) return { tokens: total, inputTokens: input, outputTokens: output };
-  const tokens = Math.max(total ?? 0, input + output);
-  const rates = model && ratesFor(model, input);
-  const nanos = rates ? input * rates.input + (tokens - input) * rates.output : undefined;
-  return { tokens, outputTokens: tokens - input, nanos };
+  const complete = input !== undefined && output !== undefined;
+  const tokens = complete ? Math.max(total ?? 0, input + output) : total;
+  const outputTokens = complete ? tokens - input : output;
+  const rates = complete && model && ratesFor(model, input);
+  const kiloCost = isKilo ? Number(usage?.cost) : 0;
+  const nanos = Number.isFinite(kiloCost) && kiloCost > 0 ? Math.ceil(kiloCost * 1e9)
+    : rates ? input * rates.input + outputTokens * rates.output : undefined;
+  return { tokens, inputTokens: input, outputTokens, nanos };
 }
 
 function coarenaSubstitution(response, result, requestedModel) {
@@ -153,11 +159,13 @@ export default async (req) => {
 };
 
 export async function runChat({ jobId, email, model, messages, reasoning, attachment }) {
+  // Leave time to write the final job and settle usage before the host stops the worker.
+  const deadline = AbortSignal.timeout(chatRuntimeMs() - 18000);
   const store = db();
   const jobKey = `job:${jobId}`;
   if (!await claimChatJob(store, jobKey, email)) return;
   const put = result => finishChatJob(store, jobKey, email, result);
-  let quotaKey, pool, charge, dispatched = false;
+  let quotaKey, pool, charge, previousReasoning, previousReply, dispatched = false;
   const settle = async usage => {
     const settled = await settleQuota(store, quotaKey, jobId, usage);
     if (!settled) return null;
@@ -209,10 +217,12 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const effort = selected.reasoningLevels?.includes(reasoning) ? reasoning : selected.reasoningEffort;
     const reasoningAllowance = effort === 'none' || effort === 'off' ? 0 : REASONING_ALLOWANCES[tier];
     const replyLimit = reasoningAllowance ? plan.maxTok : undefined;
+    const off = selected.reasoningLevels?.find(level => level === 'none' || level === 'off');
+    const staged = reasoningAllowance > 0 && Boolean(off) && (isKilo || selected.provider === 'gateway');
     quotaKey = keys.current;
     const reservation = await reserveQuota(store, keys, {
       jobId, modelId: model, model: { name: selected.name, input: rates.input, output: rates.output },
-      plan, period, cap, inputTokens, reasoningAllowance,
+      plan, period, cap, inputTokens, reasoningAllowance, staged,
     });
     if (!reservation) return;
 
@@ -222,7 +232,8 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       current.role = 'user';
       current.content = [{ type: 'text', text: current.content }, { type: 'image_url', image_url: { url: attached.url } }];
     }
-    const body = { model: requestedModel, messages: prepared, [outputLimitParam]: reservation.maxOutput };
+    const firstCap = reservation.followUpInput ? reservation.maxOutput - plan.maxTok : reservation.maxOutput;
+    const body = { model: requestedModel, messages: prepared, [outputLimitParam]: firstCap };
     if (effort === 'on' || effort === 'off') body.reasoning = { enabled: effort === 'on' };
     else if (effort) body.reasoning = { effort };
     const estimatedInput = Math.ceil(inputBytes / 4) + prepared.length * 4 + 8 + imageTokens;
@@ -242,22 +253,65 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       return;
     }
     dispatched = true;
-    const { response, result } = await fetchForChatJob(store, jobKey, email, base.replace(/\/+$/, '') + '/chat/completions', {
-      headers: { 'Content-Type': 'application/json', ...(apiKey && { Authorization: `Bearer ${apiKey}` }) },
-      body,
-      estimateUsage,
-      replyLimit,
-      mayPublish: (response, modelId) => {
-        if (isKilo) return modelId === requestedModel;
-        return selected.provider !== 'coarena' ||
-          Boolean((modelId || response.headers.get('x-coarena-model') || response.headers.get('x-coarena-substituted-to')) &&
-            !coarenaSubstitution(response, { model: modelId }, requestedModel));
-      },
-    });
+    const fetchCompletion = (payload, options) =>
+      fetchForChatJob(store, jobKey, email, base.replace(/\/+$/, '') + '/chat/completions', {
+        headers: { 'Content-Type': 'application/json', ...(apiKey && { Authorization: `Bearer ${apiKey}` }) },
+        body: payload, deadline, replyLimit, estimateUsage, reasoningLimit: reasoningAllowance,
+        mayPublish: (response, modelId) => {
+          if (isKilo) return modelId === requestedModel;
+          return selected.provider !== 'coarena' ||
+            Boolean((modelId || response.headers.get('x-coarena-model') || response.headers.get('x-coarena-substituted-to')) &&
+              !coarenaSubstitution(response, { model: modelId }, requestedModel));
+        },
+        ...options,
+      });
+    let { response, result } = await fetchCompletion(body, { reserveAnswerTime: Boolean(reservation.followUpInput) });
+    const first = result?.choices?.[0];
+    let priorUsage, firstCost, answerCost, outputCap = firstCap;
+    const firstReasoningTokens = tokenCount(result?.usage?.completion_tokens_details?.reasoning_tokens);
+    const firstContent = first?.message?.content ?? '';
+    const firstOutput = tokenCount(result?.usage?.completion_tokens);
+    const firstVisible = firstReasoningTokens <= firstOutput ? firstOutput - firstReasoningTokens
+      : Math.ceil(Buffer.byteLength(firstContent) / 4);
+    const hasThoughts = firstReasoningTokens > 0 || first?.message?.reasoning_content?.trim();
+    if (reservation.followUpInput && response.ok && (!isKilo || result?.model === requestedModel) && !deadline.aborted &&
+        !(isKilo && Number(result?.usage?.cost) > 0) &&
+        ((!hasAnswer(firstContent) && ['ReasoningPhaseTimeout', 'TimeoutError'].includes(result?.interruption)) ||
+          (isLengthLimited(first?.finish_reason) && hasThoughts && firstVisible < plan.maxTok))) {
+      priorUsage = reportedUsage(result?.interruption ? undefined : result.usage, selected, isKilo);
+      previousReasoning = limitReplyText(first?.message?.reasoning_content ?? '', reasoningAllowance, firstReasoningTokens);
+      previousReply = hasAnswer(firstContent) ? limitReplyText(firstContent, replyLimit, firstVisible) : undefined;
+      outputCap = plan.maxTok;
+      firstCost = priorUsage.nanos ?? (inputTokens * rates.input + firstCap * rates.output);
+      answerCost = reservation.followUpInput * rates.input + outputCap * rates.output;
+      const direct = { ...body, [outputLimitParam]: outputCap, reasoning: off === 'off' ? { enabled: false } : { effort: 'none' } };
+      let answerDispatched = false;
+      try {
+        ({ response, result } = await fetchCompletion(direct, {
+          previousReasoning,
+          onDispatch: () => { answerDispatched = true; },
+          estimateUsage: (update, usage) => {
+            const live = estimateUsage(update, usage);
+            return { ...live, tokens: live.tokens + (priorUsage.tokens ?? inputTokens + firstCap),
+              nanos: live.nanos + firstCost, estimated: live.estimated || priorUsage.tokens === undefined || priorUsage.nanos === undefined };
+          },
+        }));
+      } catch {
+        await settle({
+          tokens: (priorUsage.tokens ?? inputTokens + firstCap) + (answerDispatched ? reservation.followUpInput + outputCap : 0),
+          nanos: firstCost + (answerDispatched ? answerCost : 0),
+          estimated: answerDispatched || priorUsage.tokens === undefined || (firstCost > 0 && priorUsage.nanos === undefined),
+        });
+        await put({ status: 'error', reasoningText: previousReasoning || undefined, charge,
+          reply: previousReply, limit: previousReply ? 'interrupted' : undefined,
+          error: deadline.aborted ? 'Сервер достиг предела времени обработки.'
+            : 'Модель завершила рассуждения, но провайдер не прислал ответ.' });
+        return;
+      }
+    }
     const substitution = selected.provider === 'coarena' ? coarenaSubstitution(response, result, requestedModel) : null;
-    const usage = reportedUsage(result?.interruption ? undefined : result?.usage, substitution ? substitution.model : selected);
-    const kiloCost = isKilo ? Number(result?.usage?.cost) : 0;
-    if (Number.isFinite(kiloCost) && kiloCost > 0) usage.nanos = Math.ceil(kiloCost * 1e9);
+    const report = result?.interruption ? { cost: result.usage?.cost } : result?.usage;
+    const usage = reportedUsage(report, substitution ? substitution.model : selected, isKilo);
     const providerError = result?.error?.message;
     const unavailable = selected.provider === 'comet' && (
       (response.status === 503 && result?.error?.code === 'model_not_found') ||
@@ -266,16 +320,23 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const noUsage = usage.tokens === undefined && usage.inputTokens === undefined && usage.outputTokens === undefined;
     const imageRejected = attached?.type === 'image' && (response.status === 400 || response.status === 422);
     const rejected = (REJECTION_STATUSES.has(response.status) || imageRejected || unavailable) && noUsage;
-    const settled = await settle({ ...usage, rejected });
+    const totalUsage = priorUsage ? {
+      tokens: (priorUsage.tokens ?? inputTokens + firstCap) + (rejected ? 0 : usage.tokens ?? inputTokens + outputCap),
+      nanos: firstCost + (rejected ? 0 : usage.nanos ?? answerCost),
+      outputTokens: (priorUsage.outputTokens ?? firstCap) + (rejected ? 0 : usage.outputTokens ?? outputCap),
+      estimated: priorUsage.tokens === undefined || (firstCost > 0 && priorUsage.nanos === undefined) ||
+        (!rejected && (usage.tokens === undefined || (answerCost > 0 && usage.nanos === undefined))),
+    } : { ...usage, rejected };
+    const settled = await settle(totalUsage);
     if (!settled) throw new Error('Не удалось подтвердить дневной расход');
     if (settled.exceeded) throw new Error('Провайдер превысил выделенный лимит. Ответ остановлен');
     if (result?.interruption && !substitution && (!isKilo || result.model === requestedModel)) {
       const message = result.choices[0].message;
-      const reply = message.content.trim() ? limitReplyText(message.content, replyLimit) : undefined;
-      const error = result.interruption === 'TimeoutError'
-        ? 'Модель начала генерацию, но не завершила ответ за 4 минуты.'
-        : 'Поток прервался до завершения ответа.';
-      await put({ status: 'error', error, charge, reasoningText: message.reasoning_content.trim() || undefined,
+      const reply = message.content.trim() ? limitReplyText(message.content, replyLimit) : previousReply;
+      const error = result.interruption === 'RuntimeDeadline' ? 'Сервер достиг предела времени обработки.'
+        : result.interruption === 'TimeoutError' ? 'Провайдер прервал ожидание ответа.' : 'Поток прервался до завершения ответа.';
+      const reasoningText = previousReasoning || limitReplyText(message.reasoning_content.trim(), reasoningAllowance);
+      await put({ status: 'error', error, charge, reasoningText: reasoningText || undefined,
         reply, limit: reply ? 'interrupted' : undefined });
       return;
     }
@@ -294,20 +355,23 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const content = choice?.message?.content;
     const reasoningTokens = tokenCount(result?.usage?.completion_tokens_details?.reasoning_tokens);
     const visibleTokens = reasoningTokens <= usage.outputTokens ? usage.outputTokens - reasoningTokens : undefined;
-    if (visibleTokens !== undefined && reasoningTokens > 0) charge.reasoningTokens = reasoningTokens;
+    if (priorUsage && firstReasoningTokens > 0 && firstReasoningTokens <= priorUsage.outputTokens) charge.reasoningTokens = firstReasoningTokens;
+    else if (visibleTokens !== undefined && reasoningTokens > 0) charge.reasoningTokens = reasoningTokens;
     const reply = typeof content === 'string' ? limitReplyText(content, replyLimit, visibleTokens) : undefined;
-    const lengthLimited = ['length', 'max_tokens'].includes(choice?.finish_reason);
-    const limit = reply !== content && typeof content === 'string' ? 'reply' : lengthLimited ? reservation.limit : undefined;
-    const generationCap = limit === 'reply' ? replyLimit : limit ? reservation.maxOutput : undefined;
+    const lengthLimited = isLengthLimited(choice?.finish_reason);
+    const limit = reply !== content && typeof content === 'string' ? 'reply'
+      : lengthLimited ? (priorUsage ? 'response' : reservation.limit) : undefined;
+    const generationCap = limit === 'reply' ? replyLimit : limit ? outputCap : undefined;
     const explanation = choice?.message?.reasoning_content ?? choice?.message?.reasoning;
-    const reasoningText = typeof explanation === 'string' ? explanation.trim() : undefined;
-    const unfinishedFence = limit && typeof reply === 'string' && /^[`~]{1,2}$|^(?:`{3,}|~{3,})[\w.+-]*(?:[ \t]+[^\r\n]+)?$/.test(reply.trim());
-    if (typeof reply !== 'string' || !reply.trim() || unfinishedFence) {
+    const reasoningText = previousReasoning || (typeof explanation === 'string'
+      ? limitReplyText(explanation.trim(), reasoningAllowance, reasoningTokens) : undefined);
+    if (typeof reply !== 'string' || !reply.trim() || (limit && !hasAnswer(reply))) {
       const retryWithoutReasoning = limit === 'generation' && isKilo && selected.reasoningLevels?.includes('none') &&
         Boolean(reasoningText || charge.reasoningTokens);
       const limitLabel = limit === 'reply' ? 'Достигнут предел видимого ответа' : generationLimitLabels[limit];
       const limitSize = generationCap?.toLocaleString('ru-RU');
-      await put({ status: 'error', reasoningText, charge, limit, generationCap, retryWithoutReasoning: retryWithoutReasoning || undefined, error: limit
+      await put({ status: 'error', reasoningText, charge, reply: previousReply, limit: previousReply ? 'interrupted' : limit,
+        generationCap, retryWithoutReasoning: retryWithoutReasoning || undefined, error: limit
         ? `${limitLabel} (${limitSize} токенов). Модель не успела начать содержательный ответ.`
         : 'Модель не вернула текст ответа' });
       return;
@@ -321,8 +385,10 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
         console.error('Kiony Code quota settlement:', settlementError.name);
       }
     }
-    const message = error.name === 'TimeoutError' ? 'Провайдер не ответил за 4 минуты.'
+    const message = deadline.aborted ? 'Сервер достиг предела времени обработки.'
+      : error.name === 'TimeoutError' || error.name === 'ReasoningPhaseTimeout' ? 'Провайдер прервал ожидание ответа.'
       : error.name === 'TypeError' && dispatched ? 'Связь с провайдером прервалась.' : error.message;
-    await put({ status: 'error', error: message, charge });
+    await put({ status: 'error', error: message, charge, reasoningText: previousReasoning || undefined,
+      reply: previousReply, limit: previousReply ? 'interrupted' : undefined });
   }
 }

@@ -7,7 +7,7 @@ import { dailyUsage } from '../../lib/quota.mjs';
 import { db, StorageConfigurationError } from '../../lib/store.mjs';
 import { createSession, revokeSession, sessionEmail } from '../../lib/sessions.mjs';
 import { redeemCode } from '../../lib/redemption.mjs';
-import { cancelChatJob, finishChatJob, getChatJob } from '../../lib/chat-jobs.mjs';
+import { cancelChatJob, chatRuntimeMs, finishChatJob, getChatJob } from '../../lib/chat-jobs.mjs';
 import { chatHistory } from '../../lib/history.mjs';
 
 export const config = { path: '/api/*' };
@@ -271,7 +271,7 @@ async function chatStart(req, startChat) {
   } catch {
     await finishChatJob(db(), `job:${jobId}`, email, { status: 'error', error: 'Не удалось запустить обработку запроса' });
   }
-  return json(200, { jobId });
+  return json(200, { jobId, waitMs: chatRuntimeMs() + 15000 });
 }
 
 async function job(req, cancel = false) {

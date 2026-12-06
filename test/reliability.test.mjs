@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { limitReplyText, readCompletionStream } from '../lib/provider-stream.mjs';
+import { limitReplyText, readCompletionStream, splitCompletionText } from '../lib/provider-stream.mjs';
 
 const email = 'audit-user@example.test';
 const records = new Map();
@@ -19,6 +19,7 @@ let kiloPrice = '0';
 let kiloResponseModel;
 let kiloCost = 0;
 let kiloCompletion;
+let kiloPhaseTimeout = false;
 let providerWait;
 let providerStarted;
 let stream;
@@ -94,6 +95,12 @@ globalThis.fetch = async (input, options = {}) => {
     const reasoningExhausted = body.reasoning?.effort === 'xhigh' && !kiloCompletion;
     const thinking = body.reasoning?.effort === 'none' ? {} : { reasoning: 'Проверка' };
     const chunk = { model: kiloResponseModel ?? body.model, choices: [{ delta: thinking }] };
+    if (kiloPhaseTimeout && body.reasoning?.effort === 'xhigh') {
+      return new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(Buffer.from(`data: ${JSON.stringify(chunk)}\n\n`));
+        setTimeout(() => controller.error(new DOMException('phase cut', 'ReasoningPhaseTimeout')), 25);
+      } }), { headers: { 'content-type': 'text/event-stream' } });
+    }
     const answer = { choices: [reasoningExhausted
       ? { delta: {}, finish_reason: 'length' } : { delta: { content: kiloCompletion?.text ?? 'Квадрат' }, finish_reason: 'stop' }] };
     const reasoningTokens = reasoningExhausted ? body.max_tokens : kiloCompletion?.reasoningTokens;
@@ -122,6 +129,14 @@ globalThis.fetch = async (input, options = {}) => {
     } }), { headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
     if (providerMode === 'no-stream' && providerPayload.stream) {
       return Response.json({ error: { message: 'This model does not support streaming' } }, { status: 422 });
+    }
+    if (providerMode === 'reasoning-length' && providerPayload.reasoning?.effort === 'high') {
+      const output = providerPayload.max_tokens;
+      return Response.json({
+        usage: { prompt_tokens: 21, completion_tokens: output, total_tokens: 21 + output,
+          completion_tokens_details: { reasoning_tokens: output - 3 } },
+        choices: [{ message: { content: 'Начало ответа', reasoning_content: 'Черновик' }, finish_reason: 'length' }],
+      });
     }
     if (providerMode === 'rate-limit') return Response.json({ error: { message: 'busy' } }, { status: 429 });
     return Response.json({ usage: { prompt_tokens: 21, completion_tokens: 9, total_tokens: 30 }, choices: [{ message: { content: 'Готово', reasoning_content: 'Проверка' }, finish_reason: 'stop' }] });
@@ -288,7 +303,7 @@ await test('Pro preserves reasoning preferences and separates the reply cap from
     assert.equal(job.status, 'done');
     assert.equal(job.reasoningText, 'Проверка');
     assert.equal(kiloRequests.at(-1).body.reasoning, undefined);
-    assert.equal(kiloRequests.at(-1).body.max_tokens, 20480);
+    assert.equal(kiloRequests.at(-1).body.max_tokens, 12288);
   }
   assert.equal((await ask('particle-1', code, 'none')).status, 'done');
   assert.equal(kiloRequests.at(-1).body.reasoning.effort, 'none');
@@ -306,27 +321,42 @@ await test('Pro preserves reasoning preferences and separates the reply cap from
     assert.equal(complete.charge.tokens, 9034);
     assert.equal(complete.limit, undefined);
 
-    kiloCompletion = { text: 'a'.repeat(10000), visibleTokens: 10000, reasoningTokens: 3000 };
+    kiloCompletion = { text: 'a'.repeat(10000), visibleTokens: 10000, reasoningTokens: 2000 };
     const limited = await ask('ernie-5.5-flash-preview', code, 'high');
     assert.equal(limited.status, 'done');
     assert.equal(limited.limit, 'reply');
     assert.equal(limited.generationCap, 8192);
     assert.equal(limited.reply.length, 8192);
-    assert.equal(limited.charge.tokens, 13030);
+    assert.equal(limited.charge.tokens, 12030);
   } finally {
     kiloCompletion = undefined;
     await store.setJSON(current, quota);
   }
 
-  const failed = await ask('particle-1', code, 'xhigh');
-  assert.equal(kiloRequests.at(-1).body.reasoning.effort, 'xhigh');
-  assert.equal(failed.status, 'error');
-  assert.equal(failed.limit, 'generation');
-  assert.equal(failed.generationCap, 20480);
-  assert.equal(failed.charge.reasoningTokens, 20480);
-  assert.equal(failed.charge.tokens, 20510);
-  assert.equal(failed.retryWithoutReasoning, true);
-  assert.match(failed.error, /общий запас генерации.*\(20\s480 токенов/);
+  const completed = await ask('particle-1', code, 'xhigh');
+  assert.deepEqual(kiloRequests.slice(-2).map(({ body }) => [body.reasoning.effort, body.max_tokens]), [
+    ['xhigh', 12288], ['none', 8192],
+  ]);
+  assert.equal(completed.status, 'done');
+  assert.equal(completed.reply, 'Квадрат');
+  assert.equal(completed.reasoningText, 'Проверка');
+  assert.equal(completed.charge.requests, 1);
+  assert.equal(completed.charge.reasoningTokens, 12288);
+  assert.equal(completed.charge.tokens, 12358);
+  assert.equal(completed.charge.reserved, undefined);
+
+  kiloPhaseTimeout = true;
+  try {
+    const resumed = await ask('particle-1', code, 'xhigh');
+    assert.equal(resumed.status, 'done');
+    assert.equal(resumed.reasoningText, 'Проверка');
+    assert.equal(resumed.reply, 'Квадрат');
+    assert.equal(resumed.charge.requests, 1);
+    assert.equal(resumed.charge.reserved, true);
+    assert.ok(resumed.charge.tokens < 20480);
+  } finally {
+    kiloPhaseTimeout = false;
+  }
 
   const afterFailure = await store.get(current, { type: 'json' });
   try {
@@ -346,6 +376,31 @@ await test('The visible-reply cap preserves Unicode and uses confirmed output to
   assert.equal(limitReplyText('ab🚗cd', 2), 'ab🚗cd');
   assert.equal(limitReplyText('ab🚗cd', 1, 1), 'ab🚗cd');
   assert.equal(limitReplyText('ab🚗cd', 2, 4), 'ab');
+});
+
+await test('A paid two-phase answer stays within one request and accounts for both provider calls', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const session = await createSession(db(), 'paid-answer@example.test');
+  providerMode = 'reasoning-length';
+  const before = providerCalls;
+  try {
+    const response = await api('chat', { token: session, body: {
+      model: 'qwen3.7-flash', reasoning: 'high', messages: [{ role: 'user', content: 'Test' }],
+    } });
+    assert.equal(response.status, 200);
+    assert.ok(response.body.waitMs > 300000);
+    await background.at(-1);
+    const { body: job } = await api('job?id=' + response.body.jobId, { token: session });
+    assert.equal(providerCalls - before, 2);
+    assert.equal(providerPayload.max_tokens, 3072);
+    assert.deepEqual(providerPayload.reasoning, { effort: 'none' });
+    assert.equal(job.status, 'done');
+    assert.equal(job.reply, 'Готово');
+    assert.equal(job.reasoningText, 'Черновик');
+    assert.deepEqual(job.charge, { pool: 'other', requests: 1, tokens: 12339, reasoningTokens: 12285, cost: 0.00159987 });
+  } finally {
+    providerMode = 'reply';
+  }
 });
 
 await test('The allowance grows by plan across all four pools within the existing daily limits', async () => {
@@ -380,7 +435,7 @@ await test('The allowance grows by plan across all four pools within the existin
     assert.equal((await ask('gpt-6-luna')).charge.pool, 'plus');
     assert.equal(coarenaRequests.at(-1).max_tokens, profile.plusLimits.maxTok + allowance);
     assert.equal((await ask('particle-1')).charge.pool, 'pro');
-    assert.equal(kiloRequests.at(-1).body.max_tokens, profile.proLimits.maxTok + allowance);
+    assert.equal(kiloRequests.at(-1).body.max_tokens, allowance);
     assert.equal((await ask('mistral-nemo')).charge.pool, 'other');
     assert.equal(providerPayload.reasoning, undefined);
     assert.equal(providerPayload.max_tokens, profile.limits.maxTok + allowance);
@@ -512,7 +567,7 @@ await test('A provider timeout settles the hold once and attaches the reserved c
   await work;
   const job = (await api(jobPath(id), { token })).body;
   assert.equal(job.status, 'error');
-  assert.match(job.error, /не ответил за 4 минуты/);
+  assert.match(job.error, /Провайдер прервал ожидание ответа/);
   assert.equal(job.charge.reserved, true);
   const store = db();
   const { current } = dailyUsageKeys(email, 'free');
@@ -618,6 +673,26 @@ await test('Chat pins use the current plan, preserve chat content, and enforce c
 
 const event = value => Buffer.from(`data: ${typeof value === 'string' ? value : JSON.stringify(value)}\r\n\r\n`);
 const chunk = delta => ({ model: 'recursive/flint-v1.1', choices: [{ index: 0, delta }] });
+
+await test('Explicit reasoning channels and split tags stay out of the visible reply', async () => {
+  const pieces = [
+    { reasoning_content: 'Структурированная часть. ' },
+    { content: ' <thi' }, { content: 'nk>Мысль</th' }, { content: 'ink>Текст. <think>Пример тега</think>' },
+  ];
+  const body = new ReadableStream({ start(controller) {
+    for (const piece of pieces) controller.enqueue(event(chunk(piece)));
+    controller.enqueue(event('[DONE]'));
+    controller.close();
+  } });
+  const result = await readCompletionStream(body);
+  assert.deepEqual(result.choices[0].message, {
+    content: 'Текст. <think>Пример тега</think>', reasoning_content: 'Структурированная часть. Мысль',
+  });
+  assert.deepEqual(splitCompletionText({ content: '<reasoning>Черновик кода</reasoning>Ответ' }),
+    { reply: 'Ответ', reasoningText: 'Черновик кода' });
+  assert.deepEqual(splitCompletionText({ content: '<thinking>Ответ ещё не начался' }),
+    { reply: '', reasoningText: 'Ответ ещё не начался' });
+});
 
 await test('Model reasoning and reply are exposed before job completion, then usage is settled once', { timeout: 6000 }, async () => {
   providerMode = 'streaming';
@@ -729,7 +804,7 @@ await test('A timeout after streaming preserves reasoning and any reply already 
     }
     const { body: job } = await api(path + '&usage=1', { token });
     assert.equal(job.status, 'error');
-    assert.match(job.error, /не завершила ответ за 4 минуты/);
+    assert.match(job.error, /Провайдер прервал ожидание ответа/);
     assert.equal(job.reasoningText, 'Рассуждение');
     assert.equal(job.reply, reply || undefined);
     assert.equal(job.limit, reply ? 'interrupted' : undefined);

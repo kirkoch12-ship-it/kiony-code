@@ -1465,9 +1465,9 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
   activeRun = currentRun;
   try {
     const level = reasoning ?? preferredReasoning(selected);
-    const { jobId } = await call('/chat', { model: selected.id, messages: hist.slice(-16).map(({ role, content, continuation, fileText }, index, turns) => ({ role, content: index === turns.length - 1 ? content : (fileText || content).slice(0, 120000), continuation })), attachment: attachment ?? undefined, reasoning: level === 'auto' ? undefined : level });
+    const { jobId, waitMs } = await call('/chat', { model: selected.id, messages: hist.slice(-16).map(({ role, content, continuation, fileText }, index, turns) => ({ role, content: index === turns.length - 1 ? content : (fileText || content).slice(0, 120000), continuation })), attachment: attachment ?? undefined, reasoning: level === 'auto' ? undefined : level });
     const query = '?id=' + encodeURIComponent(jobId);
-    const deadline = Date.now() + 280000;
+    const deadline = Date.now() + (waitMs || 315000);
     let res;
     let nextUsagePoll = 0;
     for (;;) {
