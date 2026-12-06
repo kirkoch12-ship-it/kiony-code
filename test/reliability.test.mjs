@@ -13,7 +13,7 @@ let providerPayload;
 const coarenaRequests = [];
 const kiloRequests = [];
 const kiloModels = [
-  'baidu/ernie-5.5-flash-preview:free', 'particle-ai/particle-1:free', 'nvidia/nemotron-3.5-super-vl:free',
+  'baidu/ernie-5.5-flash-preview:free', 'particle-ai/particle-1:free',
 ];
 let kiloPrice = '0';
 let kiloResponseModel;
@@ -169,7 +169,7 @@ await test('The model catalog orders Free by capability and paid pools by output
     assert.deepEqual(models.map(model => model.id), [
       'nemotron-3.5-lightning-free', 'tinsel-alpha', 'flint-v1.1', 'beam-contributor',
       'glm-5.2', 'gpt-6-luna', 'ergo-1-0', 'gemini-3-8-flash',
-      'ernie-5.5-flash-preview', 'particle-1', 'nemotron-3.5-super-vl',
+      'ernie-5.5-flash-preview', 'particle-1',
       'mistral-nemo', 'ling-3.0-flash', 'qwen3.7-flash', 'mimo-v2.6-flash',
       'qwen4-35b-a3b', 'claude-haiku-5-5', 'gpt-6-2-sol',
     ]);
@@ -195,7 +195,9 @@ await test('Kilo uses an independent Pro quota and allows only verified free end
   assert.deepEqual(before.proUsage, { r: 0, t: 0 });
   assert.equal(before.proLimits.req, 15);
   assert.deepEqual(before.plans.map(plan => plan.quotas.pro.req), [15, 30, 60, 100]);
-  assert.deepEqual(before.models.filter(model => model.pro).map(model => model.cap), [15, 15, 0]);
+  assert.deepEqual(before.models.filter(model => model.pro).map(model => [model.id, model.cap]), [
+    ['ernie-5.5-flash-preview', 15], ['particle-1', 15],
+  ]);
 
   const particle = await start('particle-1', { attachment, reasoning: 'low' });
   assert.equal(particle.status, 'done');
@@ -207,16 +209,11 @@ await test('Kilo uses an independent Pro quota and allows only verified free end
   assert.deepEqual(body.reasoning, { effort: 'low' });
   assert.deepEqual(body.messages.at(-1).content[1], { type: 'image_url', image_url: { url: attachment.content } });
 
-  process.env.KILO_API_KEY = ' kilo-fixture ';
-  try {
-    const ernie = await start('ernie-5.5-flash-preview');
-    assert.equal(ernie.status, 'done');
-    assert.equal(ernie.charge.pool, 'pro');
-    assert.equal(kiloRequests.at(-1).body.model, kiloModels[0]);
-    assert.equal(kiloRequests.at(-1).authorization, 'Bearer kilo-fixture');
-  } finally {
-    delete process.env.KILO_API_KEY;
-  }
+  const ernie = await start('ernie-5.5-flash-preview');
+  assert.equal(ernie.status, 'done');
+  assert.equal(ernie.charge.pool, 'pro');
+  assert.equal(kiloRequests.at(-1).body.model, kiloModels[0]);
+  assert.equal(kiloRequests.at(-1).authorization, null);
   const { body: after } = await api('me', { token });
   assert.deepEqual(after.proUsage, { r: 2, t: 80 });
   assert.deepEqual(after.freeUsage, before.freeUsage);
@@ -225,7 +222,7 @@ await test('Kilo uses an independent Pro quota and allows only verified free end
 
   const dispatches = kiloRequests.length;
   assert.match((await start('ernie-5.5-flash-preview', { attachment })).error, /не принимает картинки/);
-  assert.match((await start('nemotron-3.5-super-vl', { attachment })).error, /Vercel Preview/);
+  assert.match((await start('nemotron-3.5-super-vl', { attachment })).error, /Такой модели нет/);
   kiloPrice = '0.001';
   try {
     assert.match((await start('particle-1')).error, /нулевую цену/);
@@ -250,15 +247,22 @@ await test('Kilo uses an independent Pro quota and allows only verified free end
   try {
     assert.equal((await api('me', { token })).status, 401);
     const session = await createSession(db(), email);
-    assert.equal((await api('me', { token: session })).body.models.find(model => model.id === 'nemotron-3.5-super-vl').cap, 15);
-    assert.equal((await start('nemotron-3.5-super-vl', { attachment }, session)).status, 'done');
-    assert.equal(kiloRequests.at(-1).body.model, kiloModels[2]);
+    const { models } = (await api('me', { token: session })).body;
+    assert.deepEqual(models.filter(model => model.pro).map(model => model.id), ['ernie-5.5-flash-preview', 'particle-1']);
+    const previewDispatches = kiloRequests.length;
+    assert.match((await start('nemotron-3.5-super-vl', { attachment }, session)).error, /Такой модели нет/);
+    assert.equal(kiloRequests.length, previewDispatches);
+
+    process.env.KILO_API_KEY = ' kilo-fixture ';
+    assert.equal((await start('ernie-5.5-flash-preview', {}, session)).status, 'done');
+    assert.equal(kiloRequests.at(-1).authorization, 'Bearer kilo-fixture');
 
     kiloCost = 0.000001;
     assert.match((await start('particle-1', {}, session)).error, /превысил выделенный лимит/);
     kiloCost = 0;
     assert.match((await start('particle-1', {}, session)).error, /лимит приостановлен/);
   } finally {
+    delete process.env.KILO_API_KEY;
     kiloCost = 0;
     process.env.VERCEL_ENV = 'production';
   }

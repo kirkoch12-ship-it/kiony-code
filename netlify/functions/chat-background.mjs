@@ -1,4 +1,4 @@
-import { MODELS, modelUnavailableReason } from '../../lib/models.mjs';
+import { MODELS } from '../../lib/models.mjs';
 import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PRO_MODEL_LIMITS, PLANS, effective } from '../../lib/plans.mjs';
 import { dailyUsageKeys, reserveQuota, settleQuota } from '../../lib/quota.mjs';
 import { db } from '../../lib/store.mjs';
@@ -162,8 +162,6 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
   try {
     const selected = typeof model === 'string' && Object.hasOwn(MODELS, model) ? MODELS[model] : undefined;
     if (!selected) throw new Error('Такой модели нет');
-    const unavailableReason = modelUnavailableReason(selected);
-    if (unavailableReason) throw new Error(unavailableReason);
     const { plan: tier, per: period } = effective(await store.get(`u:${email}`, { type: 'json' }));
     pool = selected.free ? 'free' : selected.plus ? 'plus' : selected.pro ? 'pro' : false;
     const keys = dailyUsageKeys(email, pool);

@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { MODELS, modelUnavailableReason } from '../../lib/models.mjs';
+import { MODELS } from '../../lib/models.mjs';
 import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PRO_MODEL_LIMITS, PLANS, effective } from '../../lib/plans.mjs';
 import { reserveEmail, verifyRegistration } from '../../lib/email-verification.mjs';
 import { googleAuthConfig, verifiedGoogleAccount } from '../../lib/google-auth.mjs';
@@ -228,15 +228,12 @@ async function me(req) {
     plusUsage: { r: plusUsage.r, t: plusUsage.t, c: plusUsage.c },
     proLimits,
     proUsage: { r: proUsage.r, t: proUsage.t },
-    models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => {
-      const unavailableReason = modelUnavailableReason(m);
-      return {
-        id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus), pro: Boolean(m.pro),
-        outputPrice: m.output / 1000, unavailableReason,
-        reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, vision: Boolean(m.vision),
-        cap: unavailableReason ? 0 : m.caps?.[plan] ?? (m.free ? freeLimits.req : m.pro ? proLimits.req : 0),
-      };
-    }),
+    models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => ({
+      id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus), pro: Boolean(m.pro),
+      outputPrice: m.output / 1000,
+      reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, vision: Boolean(m.vision),
+      cap: m.caps?.[plan] ?? (m.free ? freeLimits.req : m.pro ? proLimits.req : 0),
+    })),
     plans: PLANS.map((x, i) => ({
       name: x.name, savedChats: x.savedChats, pinnedChats: x.pinnedChats, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud.m,
       quotas: {

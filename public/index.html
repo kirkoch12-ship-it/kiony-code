@@ -871,7 +871,7 @@ function openModels() {
         const button = el('button', 'tbtn model-option tier-' + tier, `${selected ? '● ' : ''}${m.name}`);
         if (selected) button.setAttribute('aria-current', 'true');
         if (m.free) button.append(el('span', 'model-free', 'Free'));
-        else if (!m.cap) button.append(`  —  ${m.unavailableReason || 'недоступна на плане'}`);
+        else if (!m.cap) button.append('  —  недоступна на плане');
         else if (!m.pro) button.append(`  —  лимит ${m.cap} в день`);
         if (m.vision) button.append(el('span', 'model-vision', 'Картинки'));
         if (m.plus) button.append(el('span', 'model-plus', 'Квота моделей Plus'));
@@ -1235,7 +1235,7 @@ async function command(line) {
   if (c === '/model') {
     const m = st.models.find(x => x.id === arg);
     if (!m) return say('err', 'Нет такой модели. Открой /models');
-    if (!m.cap) return say('err', m.unavailableReason || `${m.name} недоступна на плане ${st.planName}`);
+    if (!m.cap) return say('err', `${m.name} недоступна на плане ${st.planName}`);
     return selectModel(m);
   }
   if (c === '/code') {
