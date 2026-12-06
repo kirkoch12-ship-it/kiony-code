@@ -948,8 +948,9 @@ function openPlans() {
             ? ` · бюджет $${quota.bud.m}/день`
             : ` · бюджет в день $${quota.bud.m} (месячный план) / $${quota.bud.w} (недельный план)`;
         }
+        const output = key === 'pro' ? `предел текста ответа ≈${quota.maxTok}` : `генерация до ${quota.maxTok}`;
         details.append(el('div', 'plan-quota quota-' + key,
-          `${label} · ${text}. Ввод до ${quota.inTok}, генерация до ${quota.maxTok} токенов.`));
+          `${label} · ${text}. Ввод до ${quota.inTok}, ${output} токенов.`));
       }
       row.append(marker, details);
       box.append(row);
@@ -1073,6 +1074,7 @@ const reasoningLabels = {
 };
 const reasoningClass = level => 'reasoning-level reasoning-' + level;
 const reasoningWarning = 'Рассуждения и ответ делят один лимит токенов. Модель может израсходовать его до вывода текста. Использованные токены засчитаются.';
+const separateReplyWarning = 'Для рассуждений предусмотрен отдельный запас. Предел текста ответа приблизительный. Дневная квота учитывает весь расход провайдера.';
 
 const reasoningKey = selected => 'kc_reasoning_' + st.email + ':' + selected.id;
 const reasoningPreferences = new Map();
@@ -1099,10 +1101,7 @@ function playReasoningBurst() {
 function openReasoning(selected) {
   const current = preferredReasoning(selected);
   modal('Рассуждения · ' + selected.name, box => {
-    box.append(el('div', 'msg limit-warning', '⚠ ' + reasoningWarning));
-    if (selected.adaptiveReasoning) {
-      box.append(el('p', 'hintp', 'По умолчанию для написания кода модель сразу отвечает, а для остальных запросов используется низкий уровень рассуждений.'));
-    }
+    box.append(el('div', 'msg limit-warning', '⚠ ' + (selected.separateReplyLimit ? separateReplyWarning : reasoningWarning)));
     const levels = selected.reasoningDefault ? selected.reasoningLevels : ['auto', ...selected.reasoningLevels];
     levels.forEach(level => {
       const button = el('button', 'tbtn ' + reasoningClass(level), (level === current ? '● ' : '') + reasoningLabels[level]);
@@ -1248,7 +1247,9 @@ function quotaText(pool, detailed = false) {
   const budget = limits.bud === undefined ? '' : ` · ${approximate}$${formatCost(usage.c)}/${limits.bud}`;
   let line = `${modelGroupLabels[pool]}${plan} · запросы ${usage.r}/${limits.req} · токены ${approximate}${usage.t}/${limits.tok}${budget} в день`;
   if (!detailed) return line;
-  line += `. Сообщение до ${limits.inTok} токенов, генерация до ${limits.maxTok} на рассуждения и ответ.`;
+  const output = pool === 'pro' ? `предел текста ответа ≈${limits.maxTok} токенов`
+    : `генерация до ${limits.maxTok} токенов на рассуждения и ответ`;
+  line += `. Сообщение до ${limits.inTok} токенов, ${output}.`;
   if (pool === 'free') line += ' Квота общая для моделей с меткой Free.';
   if (pool === 'pro') line += ' Квота общая для моделей Pro.';
   if (pool === 'plus') {
@@ -1547,6 +1548,8 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
     if (res.limit === 'tokens') showLimitWarning(`Достигнут доступный остаток дневной квоты токенов${cap}. ${dailyLimitHelp}`, 'tokens');
     if (res.limit === 'budget') showLimitWarning(`Достигнут предел генерации по остатку дневного бюджета${cap}. ${dailyLimitHelp}`, 'budget');
     if (res.limit === 'response') showLimitWarning(`Достигнут лимит генерации на один запрос${cap}. Попроси продолжить с места остановки.`, 'response');
+    if (res.limit === 'reply') showLimitWarning(`Достигнут предел текста ответа (≈${res.generationCap.toLocaleString('ru-RU')} токенов). Попроси продолжить с места остановки.`, 'response');
+    if (res.limit === 'generation') showLimitWarning(`Исчерпан общий запас генерации на рассуждения и ответ${cap}. Попроси продолжить с места остановки.`, 'response');
     if (res.limit === 'interrupted') {
       say('err', res.error);
       say('hint', 'Полученная часть ответа сохранена. Можно попросить продолжить с места остановки.');

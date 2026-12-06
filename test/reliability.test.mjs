@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { readCompletionStream } from '../lib/provider-stream.mjs';
+import { limitReplyText, readCompletionStream } from '../lib/provider-stream.mjs';
 
 const email = 'audit-user@example.test';
 const records = new Map();
@@ -18,6 +18,7 @@ const kiloModels = [
 let kiloPrice = '0';
 let kiloResponseModel;
 let kiloCost = 0;
+let kiloCompletion;
 let providerWait;
 let providerStarted;
 let stream;
@@ -90,14 +91,15 @@ globalThis.fetch = async (input, options = {}) => {
     assert.equal(url.pathname, '/api/v1/chat/completions');
     const body = JSON.parse(options.body);
     kiloRequests.push({ body, authorization: new Headers(options.headers).get('authorization') });
-    const reasoningExhausted = body.reasoning?.effort === 'xhigh';
+    const reasoningExhausted = body.reasoning?.effort === 'xhigh' && !kiloCompletion;
     const thinking = body.reasoning?.effort === 'none' ? {} : { reasoning: 'Проверка' };
     const chunk = { model: kiloResponseModel ?? body.model, choices: [{ delta: thinking }] };
     const answer = { choices: [reasoningExhausted
-      ? { delta: {}, finish_reason: 'length' } : { delta: { content: 'Квадрат' }, finish_reason: 'stop' }] };
-    const output = reasoningExhausted ? body.max_tokens : 10;
+      ? { delta: {}, finish_reason: 'length' } : { delta: { content: kiloCompletion?.text ?? 'Квадрат' }, finish_reason: 'stop' }] };
+    const reasoningTokens = reasoningExhausted ? body.max_tokens : kiloCompletion?.reasoningTokens;
+    const output = reasoningExhausted ? body.max_tokens : kiloCompletion ? kiloCompletion.visibleTokens + reasoningTokens : 10;
     const usage = { choices: [], usage: { prompt_tokens: 30, completion_tokens: output, total_tokens: 30 + output, cost: kiloCost,
-      ...(reasoningExhausted && { completion_tokens_details: { reasoning_tokens: output } }) } };
+      ...(reasoningTokens !== undefined && { completion_tokens_details: { reasoning_tokens: reasoningTokens } }) } };
     return new Response([chunk, answer, usage].map(event => `data: ${JSON.stringify(event)}\n\n`).join('') + 'data: [DONE]\n\n',
       { headers: { 'content-type': 'text/event-stream' } });
   }
@@ -273,7 +275,7 @@ await test('Kilo uses an independent Pro quota and allows only verified free end
   }
 });
 
-await test('Pro auto leaves the generation budget for code and reports the exact limit for exhausted reasoning', async () => {
+await test('Pro preserves reasoning preferences and separates the reply cap from the combined provider allowance', async () => {
   const ask = async (model, content, reasoning) => {
     const response = await api('chat', { token, body: { model, messages: [{ role: 'user', content }], reasoning } });
     assert.equal(response.status, 200);
@@ -284,35 +286,66 @@ await test('Pro auto leaves the generation budget for code and reports the exact
   for (const model of ['particle-1', 'ernie-5.5-flash-preview']) {
     const job = await ask(model, code);
     assert.equal(job.status, 'done');
-    assert.equal(job.reasoningText, '');
-    assert.equal(kiloRequests.at(-1).body.reasoning.effort, 'none');
+    assert.equal(job.reasoningText, 'Проверка');
+    assert.equal(kiloRequests.at(-1).body.reasoning, undefined);
+    assert.equal(kiloRequests.at(-1).body.max_tokens, 20480);
   }
-  assert.equal((await ask('particle-1', 'Объясни, как работает столкновение машин')).status, 'done');
-  assert.equal(kiloRequests.at(-1).body.reasoning.effort, 'low');
-
-  const failed = await ask('particle-1', code, 'xhigh');
-  assert.equal(kiloRequests.at(-1).body.reasoning.effort, 'xhigh');
-  assert.equal(failed.status, 'error');
-  assert.equal(failed.limit, 'response');
-  assert.equal(failed.generationCap, 8192);
-  assert.equal(failed.charge.reasoningTokens, 8192);
-  assert.equal(failed.charge.tokens, 8222);
-  assert.equal(failed.retryWithoutReasoning, true);
-  assert.match(failed.error, /лимит генерации на один запрос \(8\s192 токенов/);
+  assert.equal((await ask('particle-1', code, 'none')).status, 'done');
+  assert.equal(kiloRequests.at(-1).body.reasoning.effort, 'none');
+  assert.equal(kiloRequests.at(-1).body.max_tokens, 8192);
 
   const { current } = dailyUsageKeys(email, 'pro');
   const store = db();
   const quota = await store.get(current, { type: 'json' });
   try {
-    await store.setJSON(current, { ...quota, t: 39000 });
+    kiloCompletion = { text: 'Готовый ответ', visibleTokens: 4, reasoningTokens: 9000 };
+    const complete = await ask('particle-1', code, 'xhigh');
+    assert.equal(complete.status, 'done');
+    assert.equal(complete.reply, 'Готовый ответ');
+    assert.equal(complete.charge.reasoningTokens, 9000);
+    assert.equal(complete.charge.tokens, 9034);
+    assert.equal(complete.limit, undefined);
+
+    kiloCompletion = { text: 'a'.repeat(10000), visibleTokens: 10000, reasoningTokens: 3000 };
+    const limited = await ask('ernie-5.5-flash-preview', code, 'high');
+    assert.equal(limited.status, 'done');
+    assert.equal(limited.limit, 'reply');
+    assert.equal(limited.generationCap, 8192);
+    assert.equal(limited.reply.length, 8192);
+    assert.equal(limited.charge.tokens, 13030);
+  } finally {
+    kiloCompletion = undefined;
+    await store.setJSON(current, quota);
+  }
+
+  const failed = await ask('particle-1', code, 'xhigh');
+  assert.equal(kiloRequests.at(-1).body.reasoning.effort, 'xhigh');
+  assert.equal(failed.status, 'error');
+  assert.equal(failed.limit, 'generation');
+  assert.equal(failed.generationCap, 20480);
+  assert.equal(failed.charge.reasoningTokens, 20480);
+  assert.equal(failed.charge.tokens, 20510);
+  assert.equal(failed.retryWithoutReasoning, true);
+  assert.match(failed.error, /общий запас генерации.*\(20\s480 токенов/);
+
+  const afterFailure = await store.get(current, { type: 'json' });
+  try {
+    await store.setJSON(current, { ...afterFailure, t: 39000 });
     const constrained = await ask('particle-1', code, 'xhigh');
     assert.equal(constrained.limit, 'tokens');
     assert.ok(constrained.generationCap < 1000);
     assert.match(constrained.error, /остаток дневной квоты токенов/);
     assert.equal(constrained.retryWithoutReasoning, undefined);
   } finally {
-    await store.setJSON(current, quota);
+    await store.setJSON(current, afterFailure);
   }
+});
+
+await test('The visible-reply cap preserves Unicode and uses confirmed output totals when available', () => {
+  assert.equal(limitReplyText('ab🚗cd', 1), 'ab');
+  assert.equal(limitReplyText('ab🚗cd', 2), 'ab🚗cd');
+  assert.equal(limitReplyText('ab🚗cd', 1, 1), 'ab🚗cd');
+  assert.equal(limitReplyText('ab🚗cd', 2, 4), 'ab');
 });
 
 await test('Coarena vision models accept the same inline image path and use the Plus quota', async () => {

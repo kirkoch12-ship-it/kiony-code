@@ -4,6 +4,7 @@ import { dailyUsageKeys, reserveQuota, settleQuota } from '../../lib/quota.mjs';
 import { db } from '../../lib/store.mjs';
 import { sessionEmail, validToken } from '../../lib/sessions.mjs';
 import { claimChatJob, fetchForChatJob, finishChatJob, markChatDispatched } from '../../lib/chat-jobs.mjs';
+import { limitReplyText } from '../../lib/provider-stream.mjs';
 
 const PROVIDERS = {
   modelscope: { base: () => 'https://api-inference.modelscope.ai/v1', key: () => process.env.MODELSCOPE_API_KEY?.trim() },
@@ -13,8 +14,10 @@ const PROVIDERS = {
   gateway: { base: () => 'https://ai-gateway.vercel.sh/v1', key: () => process.env.AI_GATEWAY_API_KEY },
 };
 const REJECTION_STATUSES = new Set([401, 402, 403, 404, 413, 429]);
+const KILO_REASONING_ALLOWANCE = 12288;
 const generationLimitLabels = {
   response: 'Достигнут лимит генерации на один запрос',
+  generation: 'Исчерпан общий запас генерации на рассуждения и ответ',
   tokens: 'Достигнут доступный остаток дневной квоты токенов',
   budget: 'Достигнут предел генерации по остатку дневного бюджета',
 };
@@ -136,12 +139,6 @@ function reportedUsage(usage, model) {
   return { tokens, outputTokens: tokens - input, nanos };
 }
 
-function chooseReasoning(model, requested, wantsCode) {
-  if (model.reasoningLevels?.includes(requested)) return requested;
-  if (model.adaptiveReasoning) return wantsCode ? 'none' : 'low';
-  return model.reasoningEffort;
-}
-
 function coarenaSubstitution(response, result, requestedModel) {
   const id = response.headers.get('x-coarena-substituted-to') || response.headers.get('x-coarena-model') || result?.model;
   if (typeof id !== 'string' || !/^[a-z0-9._-]{1,96}$/i.test(id) || id === requestedModel) return null;
@@ -197,9 +194,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     }
     const latest = messages.at(-1);
     const prompt = String(latest?.content ?? '');
-    const refersToCode = /файл|код|сайт|игр[ауые]|хтмл|\b(html|css|javascript|file|code|website|game)\b/i.test(prompt);
-    const wantsCode = latest?.continuation === true || (refersToCode &&
-      /напиш|созда|сдела|реализ|сгенер|допиш|выдай|исправ|перепиш|передел|добавь|\b(write|create|build|make|generate|implement|fix|rewrite|provide)\b/i.test(prompt));
+    const refersToCode = /файл|код|сайт|игр[ауые]|хтмл|\b(html|file|code|website|game)\b/i.test(prompt);
     if (!attached && !latest?.continuation && refersToCode) {
       prepared.at(-1).content += '\nЕсли выдаёшь код для целого файла, помести его в закрытый блок кода и укажи после языка имя файла с расширением. Используй имя из запроса или придумай его по названию проекта, например html star-racer.html.';
     }
@@ -212,10 +207,13 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       await checkFreePricing(base, requestedModel, selected.provider);
     }
     const rates = ratesFor(selected, inputTokens);
+    const effort = selected.reasoningLevels?.includes(reasoning) ? reasoning : selected.reasoningEffort;
+    const reasoningAllowance = selected.separateReplyLimit && effort !== 'none' ? KILO_REASONING_ALLOWANCE : 0;
+    const replyLimit = reasoningAllowance ? plan.maxTok : undefined;
     quotaKey = keys.current;
     const reservation = await reserveQuota(store, keys, {
       jobId, modelId: model, model: { name: selected.name, input: rates.input, output: rates.output },
-      plan, period, cap, inputTokens,
+      plan, period, cap, inputTokens, reasoningAllowance,
     });
     if (!reservation) return;
 
@@ -226,7 +224,6 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       current.content = [{ type: 'text', text: current.content }, { type: 'image_url', image_url: { url: attached.url } }];
     }
     const body = { model: requestedModel, messages: prepared, [outputLimitParam]: reservation.maxOutput };
-    const effort = chooseReasoning(selected, reasoning, wantsCode);
     if (effort === 'on' || effort === 'off') body.reasoning = { enabled: effort === 'on' };
     else if (effort) body.reasoning = { effort };
     const estimatedInput = Math.ceil(inputBytes / 4) + prepared.length * 4 + 8 + imageTokens;
@@ -250,6 +247,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       headers: { 'Content-Type': 'application/json', ...(apiKey && { Authorization: `Bearer ${apiKey}` }) },
       body,
       estimateUsage,
+      replyLimit,
       mayPublish: (response, modelId) => {
         if (isKilo) return modelId === requestedModel;
         return selected.provider !== 'coarena' ||
@@ -274,7 +272,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     if (settled.exceeded) throw new Error('Провайдер превысил выделенный лимит. Ответ остановлен');
     if (result?.interruption && !substitution && (!isKilo || result.model === requestedModel)) {
       const message = result.choices[0].message;
-      const reply = message.content.trim() ? message.content : undefined;
+      const reply = message.content.trim() ? limitReplyText(message.content, replyLimit) : undefined;
       const error = result.interruption === 'TimeoutError'
         ? 'Модель начала генерацию, но не завершила ответ за 4 минуты.'
         : 'Поток прервался до завершения ответа.';
@@ -294,19 +292,24 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     if (substitution || (isKilo && result?.model !== requestedModel)) throw new Error('Ответ получен от другой модели. Попробуй ещё раз или выбери другую через /models.');
 
     const choice = result?.choices?.[0];
-    const reply = choice?.message?.content;
-    const limit = ['length', 'max_tokens'].includes(choice?.finish_reason) ? reservation.limit : undefined;
-    const generationCap = limit ? reservation.maxOutput : undefined;
+    const content = choice?.message?.content;
     const reasoningTokens = tokenCount(result?.usage?.completion_tokens_details?.reasoning_tokens);
-    if (reasoningTokens > 0 && reasoningTokens <= usage.outputTokens) charge.reasoningTokens = reasoningTokens;
+    const visibleTokens = reasoningTokens <= usage.outputTokens ? usage.outputTokens - reasoningTokens : undefined;
+    if (visibleTokens !== undefined && reasoningTokens > 0) charge.reasoningTokens = reasoningTokens;
+    const reply = typeof content === 'string' ? limitReplyText(content, replyLimit, visibleTokens) : undefined;
+    const lengthLimited = ['length', 'max_tokens'].includes(choice?.finish_reason);
+    const limit = reply !== content && typeof content === 'string' ? 'reply' : lengthLimited ? reservation.limit : undefined;
+    const generationCap = limit === 'reply' ? replyLimit : limit ? reservation.maxOutput : undefined;
     const explanation = choice?.message?.reasoning_content ?? choice?.message?.reasoning;
     const reasoningText = typeof explanation === 'string' ? explanation.trim() : undefined;
     const unfinishedFence = limit && typeof reply === 'string' && /^[`~]{1,2}$|^(?:`{3,}|~{3,})[\w.+-]*(?:[ \t]+[^\r\n]+)?$/.test(reply.trim());
     if (typeof reply !== 'string' || !reply.trim() || unfinishedFence) {
-      const retryWithoutReasoning = limit === 'response' && selected.adaptiveReasoning && effort !== 'none' &&
+      const retryWithoutReasoning = limit === 'generation' && selected.separateReplyLimit && effort !== 'none' &&
         Boolean(reasoningText || charge.reasoningTokens);
+      const limitLabel = limit === 'reply' ? 'Достигнут предел видимого ответа' : generationLimitLabels[limit];
+      const limitSize = generationCap?.toLocaleString('ru-RU');
       await put({ status: 'error', reasoningText, charge, limit, generationCap, retryWithoutReasoning: retryWithoutReasoning || undefined, error: limit
-        ? `${generationLimitLabels[limit]} (${generationCap.toLocaleString('ru-RU')} токенов на рассуждения и ответ). Модель не успела начать содержательный ответ.`
+        ? `${limitLabel} (${limitSize} токенов). Модель не успела начать содержательный ответ.`
         : 'Модель не вернула текст ответа' });
       return;
     }

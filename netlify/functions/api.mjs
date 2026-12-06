@@ -231,7 +231,7 @@ async function me(req) {
     models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => ({
       id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus), pro: Boolean(m.pro),
       outputPrice: m.output / 1000,
-      reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, adaptiveReasoning: m.adaptiveReasoning,
+      reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, separateReplyLimit: m.separateReplyLimit,
       vision: Boolean(m.vision),
       cap: m.caps?.[plan] ?? (m.free ? freeLimits.req : m.pro ? proLimits.req : 0),
     })),
