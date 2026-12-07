@@ -682,6 +682,8 @@ await test('Browser checks require authentication, restrict actions and reserve 
   assert.equal(browserCheckInput({ html: html + 'А'.repeat(90_000) }), null);
   assert.equal(browserCheckInput({ html, steps: [{ type: 'navigate', value: 'https://example.com' }] }), null);
   assert.equal(browserCheckInput({ html, steps: [{ type: 'press', value: 'Control+L' }] }), null);
+  assert.deepEqual(browserCheckInput({ html, steps: [{ type: 'press', value: 'KeyK' }, { type: 'press', value: 'Digit1' }] }).steps,
+    [{ type: 'press', value: 'k' }, { type: 'press', value: '1' }]);
   const project = { ...valid, entry: 'game/index.html', assets: [{ name: 'game/js/start.js', content: 'const start = true;' }] };
   assert.deepEqual(browserCheckInput(project), project);
   assert.equal(browserCheckInput({ ...project, entry: '../index.html' }), null);

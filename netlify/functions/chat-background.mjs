@@ -253,7 +253,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const writesProject = refersToCode || editsHTML || checkRequested === true
       || /^(?:пожалуйста[,.]?\s+)?(?:сделай|создай|разработай|\bbuild\b|\bcreate\b)/i.test(prompt.trim());
     if (!browserReview && process.env.VERCEL === '1' && writesProject && checkRequested !== false) {
-      prepared.at(-1).content += '\nHTML is tested offline. Add a fenced kiony-test JSON array of up to 6 {type,value} steps: click (exact button/link name), press (Arrow keys, Space, Enter, Escape, Tab, w/a/s/d/r), expectText (visible text). Use real dependencies or built-ins. Offline CDNs: three@0.184.0/build/three.module.js, cannon-es@0.20.0/dist/cannon-es.js via jsDelivr npm. Report only expected behavior.';
+      prepared.at(-1).content += '\nHTML is tested offline. Add a fenced kiony-test JSON array of up to 6 {type,value} steps: click (exact button/link), press (a-z, 0-9, Arrow keys, Space, Enter, Escape, Tab), expectText (visible text). Use the same filenames in HTML links and file fences. Offline CDNs: three@0.184.0/build/three.module.js and cannon-es@0.20.0/dist/cannon-es.js via jsDelivr npm. Report only expected behavior.';
     }
     // Bytes bound byte-level tokenization. The extra allowance covers chat framing.
     const inputBytes = prepared.reduce((bytes, m) => bytes + Buffer.byteLength(m.content), 0);

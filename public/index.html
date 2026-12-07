@@ -502,7 +502,7 @@ function renderReplyCode(container, message) {
   let cursor = 0;
   for (const block of blocks) {
     appendReplyProse(prose, message.text.slice(cursor, block.index));
-    if (block[2].trim() !== 'kiony-test') {
+    if (!isBrowserScenario(block, blocks)) {
       const pre = el('pre', 'reply-code');
       pre.append(el('code', null, block[3]));
       prose.append(pre);
@@ -517,8 +517,9 @@ const fileRoles = { css: 'Стили', js: 'JavaScript', mjs: 'JavaScript', ts: 
 
 function replyFiles(message) {
   const text = message.fileText || message.text;
-  const blocks = replyCodeBlocks(text, message.limit || message.fileText).filter(block => block[2].trim() !== 'kiony-test');
-  return blocks.map((block, index) => {
+  const all = replyCodeBlocks(text, message.limit || message.fileText);
+  const blocks = all.filter(block => !isBrowserScenario(block, all));
+  const files = blocks.map((block, index) => {
     const [, , info, content] = block;
     const [spec, caption = ''] = info.trim().split(/\s*\|\s*/, 2);
     const [language = '', filename] = spec.split(/\s+/);
@@ -535,8 +536,30 @@ function replyFiles(message) {
     const path = explicit || (slug ? slug + '.html' : `code-${index + 1}.${extension || 'txt'}`);
     const role = html ? (/requestAnimationFrame|WebGL|THREE\.|платформер|\bgame\b/i.test(content) ? 'Игра' : 'Страница') : fileRoles[extension] || 'Файл';
     const label = caption.trim().slice(0, 72) || (title ? `${role} · ${title.slice(0, 58)}` : role);
-    return { block, path, label, html, named: Boolean(explicit), content };
+    return { block, path, extension, label, html, named: Boolean(explicit), content };
   });
+  const page = files.find(file => file.html && !file.block.partial && pageDocument(file.content));
+  if (!page) return files;
+  const base = new URL(page.path, 'http://local.invalid/');
+  const referenced = new Set();
+  for (const match of page.content.matchAll(/\b(?:src|href)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi)) {
+    const raw = match[1] || match[2] || match[3];
+    try {
+      const url = new URL(raw, base);
+      const path = decodeURIComponent(url.pathname.slice(1));
+      if (url.origin === base.origin && path.length <= 180 && namedCodeFile.test(path)) referenced.add(path);
+    } catch {}
+  }
+  for (const file of files) {
+    if (file.named || file.html || file.block.partial) continue;
+    const matchesExtension = path => path.toLowerCase().endsWith('.' + file.extension);
+    const candidates = [...referenced].filter(path => matchesExtension(path) && !files.some(other => other.path === path));
+    if (candidates.length === 1 && files.filter(other => !other.named && other.extension === file.extension).length === 1) {
+      file.path = candidates[0];
+      file.named = true;
+    }
+  }
+  return files;
 }
 
 function addReplyDownloads(container, message) {
@@ -565,41 +588,62 @@ function addReplyDownloads(container, message) {
 }
 
 const browserLabels = { desktop: 'Десктоп', mobile: 'Телефон', after: 'После действий' };
-const browserKeys = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'Enter', 'Escape', 'Tab', 'w', 'a', 's', 'd', 'r']);
+const browserKeys = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'Enter', 'Escape', 'Tab']);
 const skipsBrowserCheck = text => /не\s+(?:нужно\s+|надо\s+)?(?:провер|тест|протестир|делай\s+скрин)|без\s+(?:проверки|тестирования|скриншотов)|\b(?:do not|don['’]t|no)\s+(?:test|screenshot)/i.test(text);
 const wantsBrowserCheck = text => /протестир|скриншот|проверь|проверить|\b(?:test|screenshot)\b/i.test(text);
-const startsHTMLDocument = html => /^\s*(?:<!doctype\s+html\b|<html\b)/i.test(html);
+const pageDocument = html => /^\s*(?:<!--[\s\S]*?-->\s*)*(?:<!doctype\s+html\b|<html\b|<head\b|<body\b)/i.test(html)
+  || (/<(?:canvas|main)\b/i.test(html) && /<(?:script|link)\b/i.test(html));
 const endsHTMLDocument = html => /<\/(?:html|body)>\s*(?:<!--[\s\S]*?-->\s*)*$/i.test(html);
-const withoutBrowserScenario = text => text.replace(/(?:^|\n) {0,3}(?:`{3,}|~{3,})kiony-test(?:[ \t\r\n]|$)[\s\S]*$/i, '');
+
+function scenarioSteps(block) {
+  if (block.partial) return [];
+  try {
+    const items = JSON.parse(block[3]);
+    if (!Array.isArray(items) || !items.length || !items.every(step => step && ['click', 'press', 'expectText'].includes(step.type)
+      && typeof step.value === 'string' && step.value.trim() && step.value.length <= 100)) return [];
+    return items.map(({ type, value }) => ({ type, value: type === 'press'
+      ? value.trim().replace(/^Key([a-z])$/i, (_, letter) => letter.toLowerCase()).replace(/^Digit(\d)$/, '$1') : value.trim() }))
+      .filter(({ type, value }) => type !== 'press' || browserKeys.has(value) || /^[a-z0-9]$/i.test(value)).slice(0, 6);
+  } catch { return []; }
+}
+
+function isBrowserScenario(block, blocks) {
+  const info = block[2].trim().toLowerCase();
+  return info === 'kiony-test' || ((info === 'json' || !info) && scenarioSteps(block).length > 0
+    && blocks.some(other => other.index < block.index && pageDocument(other[3])));
+}
+
+function withoutBrowserScenario(text) {
+  if (!/kiony-test|"(?:click|press|expectText)"/i.test(text)) return text;
+  const blocks = replyCodeBlocks(text, true);
+  for (const block of blocks.filter(block => isBrowserScenario(block, blocks)).reverse()) {
+    text = text.slice(0, block.index) + text.slice(block.index + block[0].length);
+  }
+  return text;
+}
 
 function browserArtifact(message) {
   const complete = replyFiles(message).filter(file => !file.block.partial);
   const index = complete.find(file => /(?:^|\/)index\.html?$/i.test(file.path));
-  const file = index || complete.find(file => file.html && startsHTMLDocument(file.content)) || complete.find(file => file.html);
+  const file = index || complete.find(file => file.html && pageDocument(file.content)) || complete.find(file => file.html);
   const plain = withoutBrowserScenario(message.text).trim();
-  const html = file?.content ?? (startsHTMLDocument(plain) && endsHTMLDocument(plain) ? plain : '');
+  const html = file?.content ?? (pageDocument(plain) && endsHTMLDocument(plain) ? plain : '');
   if (!html) return;
-  const scenario = replyCodeBlocks(message.text, message.limit).find(block => !block.partial && block[2].trim() === 'kiony-test');
-  let steps = [];
-  if (scenario) {
-    try {
-      const items = JSON.parse(scenario[3]);
-      if (Array.isArray(items) && items.length <= 6 && items.every(step => step && ['click', 'press', 'expectText'].includes(step.type)
-        && typeof step.value === 'string' && step.value.trim() && step.value.length <= 100
-        && (step.type !== 'press' || browserKeys.has(step.value)))) steps = items;
-    } catch {}
-  }
+  const blocks = replyCodeBlocks(message.fileText || message.text, message.limit);
+  const scenario = blocks.find(block => !block.partial && isBrowserScenario(block, blocks));
+  const steps = scenario ? scenarioSteps(scenario) : [];
   const entry = file?.path || 'index.html';
   const seen = new Set([entry]);
   const sources = file ? [file] : [{ path: entry, content: html }];
   const assets = [];
   for (const other of complete) {
-    if (assets.length === 11 || !other.named || seen.has(other.path)) continue;
+    if (assets.length === 11 || !['html', 'htm', 'css', 'js', 'mjs', 'json', 'svg', 'txt'].includes(other.extension) || seen.has(other.path)) continue;
     seen.add(other.path);
     sources.push(other);
     assets.push({ name: other.path, content: other.content });
   }
-  return { project: { html, steps, entry, ...(assets.length && { assets }) }, sources };
+  const ready = Boolean(index || pageDocument(html) || (file?.named && assets.length));
+  return { ready, project: { html, steps, entry, ...(assets.length && { assets }) }, sources };
 }
 
 function renderBrowserReport(container, report) {
@@ -658,12 +702,15 @@ function addBrowserCheck(container, message) {
   const artifact = browserArtifact(message);
   if (!artifact) return;
   const panel = el('section', 'browser-check');
-  const button = el('button', 'g browser-check-start', 'Проверить в браузере');
-  button.toggleAttribute('data-complete-html', startsHTMLDocument(artifact.project.html));
+  const button = el('button', 'g browser-check-start', artifact.ready
+    ? (message.browserStatus ? 'Перепроверить проект' : 'Проверить и исправить') : 'Проверить в браузере');
+  button.toggleAttribute('data-complete-html', artifact.ready);
   const status = el('div', 'browser-check-status');
   status.setAttribute('role', 'status');
   const report = el('div', 'browser-check-report');
-  report.hidden = status.hidden = true;
+  report.hidden = true;
+  status.hidden = !message.browserStatus;
+  status.textContent = message.browserStatus || '';
   button.type = 'button';
   async function check(signal) {
     if (button.disabled) return;
@@ -674,10 +721,13 @@ function addBrowserCheck(container, message) {
     status.textContent = 'Проверяю в Chromium…';
     try {
       const result = await call('/browser-check', browserArtifact(message).project, signal);
+      const log = $('#log');
+      const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 100;
       report.replaceChildren();
       renderBrowserReport(report, result);
       report.hidden = false;
       status.textContent = 'Результат браузерной проверки';
+      if (follow && container.isConnected) log.scrollTop = log.scrollHeight;
       return result;
     } catch (error) {
       status.textContent = signal?.aborted ? 'Проверка остановлена.' : error.message;
@@ -687,14 +737,23 @@ function addBrowserCheck(container, message) {
       void refresh();
     }
   }
-  button.onclick = () => { if (!busy) void check(); };
-  panel.append(button, status, report);
+  button.onclick = () => {
+    if (!busy) void (artifact.ready && message.turn ? reviewSavedProject(container, message) : check());
+  };
+  panel.append(status, report, button);
   container.append(panel);
-  browserChecks.set(container, { check, panel });
+  browserChecks.set(container, { check, panel, button, status, report });
 }
 
 function browserFindings({ views, errors, actions, blocked, darkFrames = [] }) {
   return { views, errors, actions, blocked, darkFrames };
+}
+
+function browserCheckSummary(report) {
+  const loaded = report.views.filter(view => view.loaded && view.content).length;
+  const passed = report.actions.filter(action => action.passed).length;
+  const actions = report.actions.length ? ` · действия ${passed}/${report.actions.length}` : ' · проверка загрузки';
+  return `Chromium · загрузка ${loaded}/${report.views.length}${actions} · ошибок JavaScript ${report.errors.length}`;
 }
 
 function browserProblems({ views, errors, actions, blocked, darkFrames = [] }) {
@@ -747,12 +806,14 @@ function browserEdits(reply, message, artifact) {
     edited.add(file);
   }
   const entry = sources.get(artifact.project.entry);
-  if (!startsHTMLDocument(entry.content)) return;
+  if (!/<[a-z!][^>]*>/i.test(entry.content)) return;
   let text = message.fileText || message.text;
   for (const file of [...edited].sort((a, b) => (b.block?.index ?? 0) - (a.block?.index ?? 0))) {
     if (!file.block) {
-      const scenario = text.slice(withoutBrowserScenario(text).length);
-      text = file.content + scenario;
+      const original = artifact.project.html;
+      const start = text.indexOf(original);
+      if (start < 0) return;
+      text = text.slice(0, start) + file.content + text.slice(start + original.length);
       continue;
     }
     const start = file.block.index + file.block[0].indexOf('\n') + 1;
@@ -835,8 +896,10 @@ function replyCharge(charge, review = false) {
   const cost = formatCost(charge.cost);
   const label = review ? 'Расход модели на автопроверку' + (charge.reserved ? ' с учётом резерва' : '')
     : charge.reserved ? 'Расход с учётом резерва' : 'Расход за запрос';
-  return el('div', 'reply-charge quota-' + charge.pool,
+  const line = el('div', 'reply-charge quota-' + charge.pool,
     `${label} · Модели ${modelGroupNames[charge.pool]} · запросы ${charge.requests} · токены ${tokens}${reasoning} · $${cost}`);
+  line.toggleAttribute('data-review-charge', review);
+  return line;
 }
 
 function drawLine(m, shownReasoning) {
@@ -1019,7 +1082,7 @@ const syncHistory = () => queueHistory(() => refreshCloudHistory());
 function saveChat() {
   if (!st || !hist.length) return Promise.resolve();
   const id = curId ??= crypto.randomUUID();
-  const messages = hist.slice();
+  const messages = hist.map(turn => ({ ...turn }));
   const first = messages.find(turn => turn.role === 'user');
   const chat = { id, title: first ? first.content.slice(0, 40) : 'Чат', msgs: messages, t: Date.now(), revision: curRevision, dirty: true };
   return queueHistory(async () => {
@@ -1118,7 +1181,7 @@ function openChat(x) {
   hist = x.msgs.slice(); curId = x.id; curRevision = x.revision;
   logLines = hist.map(h => h.img
     ? { cls: 'bot', img: h.img }
-    : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content, attachmentName: h.attachmentName, attachmentPhoto: h.attachmentPhoto, editName: h.editName, limit: h.limit, fileText: h.fileText, reasoningText: h.reasoningText, charge: h.charge, reviewCharge: h.reviewCharge });
+    : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content, attachmentName: h.attachmentName, attachmentPhoto: h.attachmentPhoto, editName: h.editName, limit: h.limit, fileText: h.fileText, reasoningText: h.reasoningText, charge: h.charge, reviewCharge: h.reviewCharge, browserStatus: h.browserStatus, turn: h });
   draw();
   say('hint', `Открыт чат: ${x.title}`);
 }
@@ -1819,21 +1882,33 @@ async function reviewGeneratedProject({ currentRun, replyElement, replyLine, tur
   const controls = browserChecks.get(replyElement);
   const artifact = browserArtifact(replyLine);
   const stage = el('section', 'browser-review-stage');
-  controls.panel.append(stage);
+  controls.panel.querySelector('.browser-review-stage')?.remove();
+  controls.panel.insertBefore(stage, controls.report);
+  controls.button.hidden = true;
   const signal = currentRun.reviewAbort.signal;
   let activity;
   const status = el('div', 'browser-check-status');
   status.setAttribute('role', 'status');
   stage.append(status);
+  const setResult = (message, report) => {
+    status.textContent = message;
+    turn.browserStatus = replyLine.browserStatus = `${message}${report ? ' ' + browserCheckSummary(report) : ''}`.slice(0, 550);
+  };
   const startStage = label => {
     activity?.stop();
     activity = generationStatus(label);
     stage.insertBefore(activity.line, status);
   };
   startStage('Проверяет проект');
+  let initial;
   try {
-    const initial = await controls.check(signal);
-    if (!initial || signal.aborted) return;
+    initial = await controls.check(signal);
+    if (signal.aborted) return;
+    if (!initial) {
+      setResult('Автопроверка не завершилась. ' + controls.status.textContent);
+      return;
+    }
+    setResult('Проверка Chromium завершена.', initial);
     const nextCheckAt = Date.now() + (initial.retryAfterMs || 0);
     const before = browserProblems(initial);
     const { passed, ...findings } = before;
@@ -1852,6 +1927,7 @@ async function reviewGeneratedProject({ currentRun, replyElement, replyLine, tur
     }, currentRun, reviewer);
     if (response.charge?.requests) {
       turn.reviewCharge = replyLine.reviewCharge = response.charge;
+      replyElement.querySelector('[data-review-charge]')?.remove();
       replyElement.append(replyCharge(response.charge, true));
     }
     if (signal.aborted) return;
@@ -1859,8 +1935,8 @@ async function reviewGeneratedProject({ currentRun, replyElement, replyLine, tur
     const revision = browserEdits(response.reply, replyLine, artifact);
     if (!revision) throw new Error('Модель не вернула применимое исправление.');
     if (!revision.text) {
-      status.textContent = hasProblems ? 'В отчёте есть замечания. Модель не внесла правок.'
-        : revision.summary || 'Модель завершила визуальную проверку.';
+      setResult(hasProblems ? 'В отчёте есть замечания. Модель не внесла правок.'
+        : 'Модель завершила визуальную проверку.' + (revision.summary ? ' ' + revision.summary : ''), initial);
       return;
     }
     const updated = { ...replyLine, text: revision.text, fileText: undefined, limit: undefined };
@@ -1881,32 +1957,68 @@ async function reviewGeneratedProject({ currentRun, replyElement, replyLine, tur
     const regression = after.passed < passed || keys.some(key => after[key] > before[key]);
     const improved = after.passed > passed || keys.some(key => after[key] < before[key]);
     if (regression || (hasProblems && !improved)) {
-      status.textContent = 'Повторная проверка не подтвердила исправление. Сохранена исходная версия.';
+      setResult('Повторная проверка не подтвердила исправление. Сохранена исходная версия.', initial);
       return;
     }
     Object.assign(replyLine, updated);
     Object.assign(turn, { content: revision.text, fileText: undefined, limit: undefined });
     renderReplyOutput(replyElement.querySelector('.reply-output'), replyLine);
     const remainingProblems = keys.some(key => after[key] > 0);
-    status.textContent = `Исправление применено после повторной проверки.${remainingProblems ? ' Остались замечания.' : ''}${revision.summary ? ' ' + revision.summary : ''}`;
+    setResult(`Исправление применено после повторной проверки.${remainingProblems ? ' Остались замечания.' : ''}${revision.summary ? ' ' + revision.summary : ''}`, checked);
+    controls.status.textContent = 'Первый запуск Chromium';
     const results = el('div', 'browser-check-report');
     renderBrowserReport(results, checked);
     stage.append(results);
   } catch (error) {
-    if (!signal.aborted) status.textContent = 'Автоисправление не завершилось. ' + error.message;
+    if (!signal.aborted) setResult('Автоисправление не завершилось. ' + error.message, initial);
   } finally {
     activity?.stop();
-    if (signal.aborted) status.textContent = 'Автопроверка остановлена.';
+    if (signal.aborted) setResult('Автопроверка остановлена.', initial);
+    controls.button.textContent = 'Перепроверить проект';
+    controls.button.hidden = false;
+  }
+}
+
+async function reviewSavedProject(replyElement, replyLine) {
+  const turn = replyLine.turn;
+  const selected = st.models.find(item => item.id === (turn.modelId || model) && item.cap)
+    || st.models.find(item => item.id === model && item.cap);
+  if (!selected) return say('hint', 'Выбери доступную модель для проверки проекта.');
+  const requestHistory = hist;
+  const text = requestHistory.slice(0, requestHistory.indexOf(turn)).findLast(item => item.role === 'user')?.content || 'Проверь проект';
+  const stopLine = generationStopButton();
+  const currentRun = { stopLine, reviewAbort: new AbortController() };
+  activeRun = currentRun;
+  busy = true;
+  $('#log').append(stopLine);
+  try {
+    await reviewGeneratedProject({ currentRun, replyElement, replyLine, turn, text, selected });
+    if (hist === requestHistory) await saveChat();
+  } catch (error) {
+    if (hist === requestHistory) say('err', error.message);
+  } finally {
+    stopLine.remove();
+    activeRun = null;
+    busy = false;
+    void refresh();
   }
 }
 
 function stopGeneration() {
   if (!activeRun) return;
-  if (activeRun.finished) { activeRun.preview.remove(); return; }
+  if (activeRun.finished) { activeRun.preview?.remove(); return; }
   activeRun.cancelRequested = true;
   activeRun.reviewAbort?.abort();
   activeRun.stopLine.textContent = '■ Останавливаю…';
   activeRun.stopLine.disabled = true;
+}
+
+function generationStopButton() {
+  const button = el('button', 'msg hint', '■ Остановить');
+  button.id = 'stopLine';
+  button.type = 'button';
+  button.onclick = stopGeneration;
+  return button;
 }
 
 async function run(text, { modelId = model, attachment = pendingAttachment, reasoning } = {}) {
@@ -1930,10 +2042,7 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
   const activity = generationStatus();
   $('#log').appendChild(activity.line);
   $('#log').scrollTop = 1e9;
-  const stopLine = el('button', 'msg hint', '■ Остановить');
-  stopLine.id = 'stopLine';
-  stopLine.type = 'button';
-  stopLine.onclick = stopGeneration;
+  const stopLine = generationStopButton();
   $('#log').appendChild(stopLine);
   const preview = replyPreview(activity.line);
   const currentRun = { stopLine, preview, cancelRequested: false, finished: false };
@@ -1986,9 +2095,9 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
     if (hist !== requestHistory) return;
     if (preview.details() && currentRun.cancelRequested) preview.details().open = false;
     preview.remove();
-    const turn = { role: 'assistant', content: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge };
+    const turn = { role: 'assistant', content: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge, modelId: selected.id };
     hist.push(turn);
-    const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge };
+    const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge, turn };
     logLines.push(replyLine);
     const replyElement = drawLine(replyLine, preview.details());
     $('#log').scrollTop = 1e9;
@@ -2004,8 +2113,8 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
       say('err', res.error);
       say('hint', 'Полученная часть ответа сохранена. Можно попросить продолжить с места остановки.');
     }
-    await saveChat();
-    if (hist === requestHistory && res.status === 'done' && !currentRun.cancelRequested && !checkDisabled) {
+    const initialSave = saveChat();
+    if (hist === requestHistory && !currentRun.cancelRequested && !checkDisabled) {
       const complete = replyElement.querySelector('.browser-check-start[data-complete-html]');
       if (complete) {
         currentRun.reviewAbort = new AbortController();
@@ -2019,6 +2128,7 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
         await browserChecks.get(replyElement)?.check();
       }
     }
+    await initialSave;
   } catch (e) {
     if (!currentRun.finished || requestHistory.at(-1)?.role === 'user') requestHistory.pop();
     if (hist === requestHistory) {
