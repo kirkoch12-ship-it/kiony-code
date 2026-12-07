@@ -540,8 +540,10 @@ function addReplyDownloads(container, message) {
 
 const browserLabels = { desktop: 'Десктоп', mobile: 'Телефон', after: 'После действий' };
 const browserKeys = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'Enter', 'Escape', 'Tab', 'w', 'a', 's', 'd', 'r']);
-const wantsBrowserCheck = text => /протестир|скриншот|проверь|проверить|\b(?:test|screenshot)\b/i.test(text)
-  && !/не\s+(?:провер|тест|делай\s+скрин)/i.test(text);
+const skipsBrowserCheck = text => /не\s+(?:нужно\s+|надо\s+)?(?:провер|тест|протестир|делай\s+скрин)|без\s+(?:проверки|тестирования|скриншотов)|\b(?:do not|don['’]t|no)\s+(?:test|screenshot)/i.test(text);
+const wantsBrowserCheck = text => /протестир|скриншот|проверь|проверить|\b(?:test|screenshot)\b/i.test(text);
+const startsHTMLDocument = html => /^\s*(?:<!doctype\s+html\b|<html\b)/i.test(html);
+const endsHTMLDocument = html => /<\/(?:html|body)>\s*(?:<!--[\s\S]*?-->\s*)*$/i.test(html);
 const withoutBrowserScenario = text => text.replace(/(?:^|\n) {0,3}(?:`{3,}|~{3,})kiony-test(?:[ \t\r\n]|$)[\s\S]*$/i, '');
 
 function browserArtifact(message) {
@@ -549,7 +551,7 @@ function browserArtifact(message) {
   const file = blocks.find(block => !block.partial && (/^(?:html\b|[^\s]+\.html?\b)/i.test(block[2].trim())
     || (blocks.length === 1 && /\.html?$/i.test(message.editName || ''))));
   const plain = withoutBrowserScenario(message.text).trim();
-  const html = file?.[3] ?? (/^(?:<!doctype html\b|<html\b)/i.test(plain) && /<\/html>$/i.test(plain) ? plain : '');
+  const html = file?.[3] ?? (startsHTMLDocument(plain) && endsHTMLDocument(plain) ? plain : '');
   if (!html) return;
   const scenario = replyCodeBlocks(message.text, message.limit).find(block => !block.partial && block[2].trim() === 'kiony-test');
   let steps = [];
@@ -618,6 +620,7 @@ function addBrowserCheck(container, message) {
   if (!artifact) return;
   const panel = el('section', 'browser-check');
   const button = el('button', 'g browser-check-start', 'Проверить в браузере');
+  button.toggleAttribute('data-complete-html', startsHTMLDocument(artifact.html));
   const status = el('div', 'browser-check-status');
   status.setAttribute('role', 'status');
   const report = el('div', 'browser-check-report');
@@ -640,6 +643,7 @@ function addBrowserCheck(container, message) {
     } finally {
       status.classList.remove('generation-label');
       button.disabled = false;
+      void refresh();
     }
   };
   panel.append(button, status, report);
@@ -1122,6 +1126,9 @@ function openPlans() {
       if (Number.isInteger(p.pinnedChats)) {
         details.append(el('div', 'plan-quota', `Закреплённые чаты · до ${p.pinnedChats}`));
       }
+      if (Number.isInteger(p.browserChecks)) {
+        details.append(el('div', 'plan-quota', `Проверки в браузере · до ${p.browserChecks} в день`));
+      }
       if (Number.isInteger(p.reasoningAllowance)) {
         details.append(el('div', 'plan-quota', `Запас на рассуждения · до ${p.reasoningAllowance.toLocaleString('ru-RU')} токенов за запрос`));
       }
@@ -1412,6 +1419,10 @@ async function submitAuth(method) {
 }
 
 function quotaText(pool, detailed = false) {
+  if (pool === 'browser') {
+    const quota = st.browserChecks;
+    return quota ? `Проверки в браузере · ${quota.used}/${quota.limit} в день. Квота обновляется в 00:00 UTC.` : '';
+  }
   if (pool === 'reasoning') {
     const reserve = st.reasoningAllowance?.toLocaleString('ru-RU');
     return reserve ? `Запас на рассуждения · до ${reserve} токенов за запрос в пределах дневной квоты.` : '';
@@ -1459,9 +1470,9 @@ async function command(line) {
   if (c === '/settings') return openSettings();
   if (c === '/limits') {
     await refresh();
-    for (const limitPool of [...Object.keys(quotaFields), 'reasoning']) {
+    for (const limitPool of [...Object.keys(quotaFields), 'reasoning', 'browser']) {
       if (!quotaText(limitPool)) continue;
-      const line = { cls: limitPool === 'reasoning' ? 'hint' : 'quota-' + limitPool, limitPool };
+      const line = { cls: Object.hasOwn(quotaFields, limitPool) ? 'quota-' + limitPool : 'hint', limitPool };
       logLines.push(line);
       drawLine(line);
     }
@@ -1649,7 +1660,8 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
   }
   const previousReply = hist.at(-1);
   const continuation = !attachment && previousReply?.role === 'assistant' && /^(продолж|допиши|continue\b)/i.test(text);
-  const checkRequested = attachment?.type !== 'image' && wantsBrowserCheck(text);
+  const checkDisabled = skipsBrowserCheck(text);
+  const checkRequested = !checkDisabled && attachment?.type !== 'image' && wantsBrowserCheck(text);
   const attachmentPhoto = attachment?.type === 'image' ? attachment.preview || attachment.content : undefined;
   if (attachment && attachment === pendingAttachment) setAttachment(undefined);
   const userLine = { cls: 'user', text: '❯ ' + text, attachmentName: attachment?.name, attachmentPhoto };
@@ -1677,7 +1689,7 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
       return { role, content: excerpt, continuation: isContinuation };
     });
     const { jobId, waitMs } = await call('/chat', { model: selected.id, messages, attachment: attachment ?? undefined,
-      reasoning: level === 'auto' ? undefined : level, checkRequested: checkRequested || undefined });
+      reasoning: level === 'auto' ? undefined : level, checkRequested: checkDisabled ? false : checkRequested || undefined });
     const query = '?id=' + encodeURIComponent(jobId);
     const deadline = Date.now() + (waitMs || 315000);
     let res;
@@ -1748,7 +1760,10 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
     const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge };
     logLines.push(replyLine);
     const replyElement = drawLine(replyLine, preview.details());
-    if (checkRequested) replyElement.querySelector('.browser-check-start')?.click();
+    if (res.status === 'done' && !currentRun.cancelRequested && !checkDisabled) {
+      const selector = checkRequested ? '.browser-check-start' : '.browser-check-start[data-complete-html]';
+      replyElement.querySelector(selector)?.click();
+    }
     $('#log').scrollTop = 1e9;
     const cap = res.generationCap ? ` (${res.generationCap.toLocaleString('ru-RU')} токенов)` : '';
     if (res.limit === 'tokens') showLimitWarning(`Достигнут доступный остаток дневной квоты токенов${cap}. ${dailyLimitHelp}`, 'tokens');

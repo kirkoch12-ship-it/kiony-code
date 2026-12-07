@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { limitReplyText, readCompletionStream, splitCompletionText } from '../lib/provider-stream.mjs';
-import { browserCheckInput, reserveBrowserCheck } from '../lib/browser-check.mjs';
+import { browserCheckInput, browserCheckUsage, reserveBrowserCheck } from '../lib/browser-check.mjs';
 
 const email = 'audit-user@example.test';
 const records = new Map();
@@ -251,6 +252,8 @@ await test('WorkOS registration stores an account and the returned session resol
   const me = await api('me', { token });
   assert.equal(me.body.planName, 'Free');
   assert.equal(me.body.savedChats, 3);
+  assert.deepEqual(me.body.browserChecks, { used: 0, limit: 5 });
+  assert.deepEqual(me.body.plans.map(plan => plan.browserChecks), [5, 10, 20, 30]);
   assert.equal(me.body.freeUsage.t, 0);
   assert.equal((await api('owner/accounts', { token, body: {} })).status, 403);
 });
@@ -683,12 +686,34 @@ await test('Browser checks require authentication, restrict actions and reserve 
   assert.equal((await api('browser-check', { token, body: { html: 'invalid' } })).status, 400);
   const store = db();
   const results = await Promise.all([
-    reserveBrowserCheck(store, 'browser-check@example.test'),
-    reserveBrowserCheck(store, 'browser-check@example.test'),
+    reserveBrowserCheck(store, 'browser-check@example.test', 5),
+    reserveBrowserCheck(store, 'browser-check@example.test', 5),
   ]);
   assert.equal(results.filter(result => result === undefined).length, 1);
   assert.ok(results.some(result => result?.startsWith('Следующая проверка')));
-  assert.equal(await reserveBrowserCheck(store, 'separate-browser-check@example.test'), undefined);
+  assert.equal(await reserveBrowserCheck(store, 'separate-browser-check@example.test', 5), undefined);
+
+  const date = new Date().toISOString();
+  const key = `browser-checks:${date.slice(0, 7)}`;
+  const usage = await store.get(key, { type: 'json' });
+  const account = createHash('sha256').update(email).digest('hex');
+  await store.setJSON(key, { ...usage, count: usage.count + 5, accounts: { ...usage.accounts, [account]: { count: 5, at: 0 } } });
+  const limit = await api('browser-check', { token, body: valid });
+  assert.equal(limit.status, 429);
+  assert.match(limit.body.error, /5\/5/);
+  assert.deepEqual((await api('me', { token })).body.browserChecks, { used: 5, limit: 5 });
+  assert.equal(await reserveBrowserCheck(store, email, 10), undefined);
+  assert.deepEqual(await browserCheckUsage(store, email, 10), { used: 6, limit: 10 });
+});
+
+await test('A request to create a game invites a browser scenario without requiring a test command', async () => {
+  const { body } = await api('chat', { token, body: { model: 'qwen3.7-flash', messages: [{
+    role: 'user', content: 'Сделай небольшой платформер',
+  }] } });
+  await background.at(-1);
+  const { body: generated } = await api('job?id=' + body.jobId, { token });
+  assert.equal(generated.status, 'done');
+  assert.match(providerPayload.messages.at(-1).content, /fenced kiony-test JSON array/);
 });
 
 await test('Coarena vision models accept the same inline image path and use the Plus quota', async () => {

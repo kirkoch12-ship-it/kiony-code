@@ -9,7 +9,7 @@ import { createSession, revokeSession, sessionEmail } from '../../lib/sessions.m
 import { redeemCode } from '../../lib/redemption.mjs';
 import { cancelChatJob, chatRuntimeMs, finishChatJob, getChatJob } from '../../lib/chat-jobs.mjs';
 import { chatHistory } from '../../lib/history.mjs';
-import { browserCheckInput, reserveBrowserCheck, runBrowserCheck } from '../../lib/browser-check.mjs';
+import { browserCheckInput, browserCheckUsage, reserveBrowserCheck, runBrowserCheck } from '../../lib/browser-check.mjs';
 
 export const config = { path: '/api/*' };
 
@@ -211,11 +211,12 @@ async function me(req) {
   const plus = PLUS_MODEL_LIMITS[plan];
   const proLimits = PRO_MODEL_LIMITS[plan];
   const requestyConfigured = Boolean(process.env.REQUESTY_API_KEY?.trim());
-  const [usage, freeUsage, plusUsage, proUsage] = await Promise.all([
+  const [usage, freeUsage, plusUsage, proUsage, browserChecks] = await Promise.all([
     dailyUsage(email),
     dailyUsage(email, true),
     dailyUsage(email, 'plus'),
     dailyUsage(email, 'pro'),
+    process.env.VERCEL === '1' ? browserCheckUsage(db(), email, p.browserChecks).catch(() => undefined) : undefined,
   ]);
   return json(200, {
     email,
@@ -224,6 +225,7 @@ async function me(req) {
     savedChats: p.savedChats,
     pinnedChats: p.pinnedChats,
     reasoningAllowance: REASONING_ALLOWANCES[plan],
+    browserChecks,
     per,
     until,
     limits: { req: p.req, tok: p.tok, bud: p.bud, inTok: p.inTok, maxTok: p.maxTok },
@@ -251,6 +253,7 @@ async function me(req) {
     plans: PLANS.map((x, i) => ({
       name: x.name, savedChats: x.savedChats, pinnedChats: x.pinnedChats, m: x.pr.m, w: x.pr.w, req: x.req, tok: x.tok, bud: x.bud,
       reasoningAllowance: REASONING_ALLOWANCES[i],
+      browserChecks: x.browserChecks,
       quotas: {
         free: FREE_MODEL_LIMITS[i],
         plus: { ...PLUS_MODEL_LIMITS[i], bud: catalogBudget(PLUS_MODEL_LIMITS[i].bud) },
@@ -279,7 +282,8 @@ async function chatStart(req, startChat) {
   const jobId = crypto.randomUUID();
   await db().setJSON(`job:${jobId}`, { email, status: 'pending' });
   try {
-    await startChat(req, { jobId, email, model, messages, reasoning, attachment, checkRequested: checkRequested === true });
+    await startChat(req, { jobId, email, model, messages, reasoning, attachment,
+      checkRequested: typeof checkRequested === 'boolean' ? checkRequested : undefined });
   } catch {
     await finishChatJob(db(), `job:${jobId}`, email, { status: 'error', error: 'Не удалось запустить обработку запроса' });
   }
@@ -340,7 +344,8 @@ async function browserCheck(req) {
   const input = browserCheckInput(await req.json().catch(() => null));
   if (!input) return json(400, { error: 'Для проверки нужен HTML до 160 КБ и до шести допустимых действий.' });
   if (process.env.VERCEL !== '1') return json(503, { error: 'Браузерная проверка доступна в версии Kiony Code на Vercel.' });
-  const limit = await reserveBrowserCheck(db(), email);
+  const { plan } = effective(await loadUser(email));
+  const limit = await reserveBrowserCheck(db(), email, PLANS[plan].browserChecks);
   if (limit) return json(429, { error: limit });
   try {
     return json(200, await runBrowserCheck(input));
