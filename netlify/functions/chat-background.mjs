@@ -65,7 +65,7 @@ async function checkFreePricing(base, modelId, provider, apiKey, needsVision) {
   }
 }
 
-function prepareMessages(messages, inputLimit, historyAsTranscript) {
+function prepareMessages(messages, inputLimit, historyAsTranscript, contextScale = 1) {
   const maxChars = inputLimit * 3;
   const recent = messages.slice(-16);
   const current = { role: 'user', content: String(recent.at(-1)?.content ?? '') };
@@ -73,7 +73,7 @@ function prepareMessages(messages, inputLimit, historyAsTranscript) {
   if (current.content.length > maxChars) {
     throw new Error(`Сообщение длиннее ${inputLimit} токенов на твоём плане`);
   }
-  const contextLimit = maxChars + Math.min(24000, Math.max(3600, maxChars * 2));
+  const contextLimit = Math.floor((maxChars + Math.min(24000, Math.max(3600, maxChars * 2))) * contextScale);
   const latest = messages.at(-1);
   const previous = messages.at(-2);
   if (latest?.continuation === true && previous?.role === 'assistant') {
@@ -203,7 +203,8 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
   const store = db();
   const jobKey = `job:${jobId}`;
   if (!await claimChatJob(store, jobKey, email)) return;
-  const put = result => finishChatJob(store, jobKey, email, result);
+  let contextReduced = false;
+  const put = result => finishChatJob(store, jobKey, email, contextReduced ? { ...result, contextReduced } : result);
   let quotaKey, pool, charge, previousReasoning, previousReply, dispatched = false;
   const settle = async usage => {
     const settled = await settleQuota(store, quotaKey, jobId, usage);
@@ -235,34 +236,43 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     if (isRequesty && !apiKey) throw new Error('Требуется подключение Requesty.');
     if (!base || (!apiKey && !isKilo)) throw new Error('Модель пока недоступна из-за настроек сайта.');
 
-    const prepared = prepareMessages(messages, plan.inTok, selected.historyAsTranscript);
-    if (browserReview) prepared.at(-1).content += prepareBrowserReview(browserReview);
+    let required = browserReview ? prepareBrowserReview(browserReview) : '';
+    let hints = '';
     if (attached?.type === 'text') {
-      const current = prepared.at(-1);
-      current.role = 'user';
-      current.content += '\n\nВложенный текстовый файл (JSON с именем и полным содержимым):\n' + JSON.stringify(attached)
+      required += '\n\nВложенный текстовый файл (JSON с именем и полным содержимым):\n' + JSON.stringify(attached)
         + '\n\nЕсли пользователь просит изменить файл, верни его полное обновлённое содержимое одним закрытым блоком кода. Сохрани имя файла. Не заменяй части файла многоточиями или заглушками.';
     }
     const latest = messages.at(-1);
     const prompt = String(latest?.content ?? '');
     const refersToCode = /файл|код|сайт|игр[ауые]|хтмл|лендинг|платформер|веб[- ]?страниц|\b(html|file|code|website|game)\b/i.test(prompt);
     if (!browserReview && !attached && !latest?.continuation && refersToCode) {
-      prepared.at(-1).content += '\nFor each full file use a fenced block with language, real relative path and a brief Russian label after |, e.g. html index.html | Главная страница or js game.js | Логика игры.';
+      hints += '\nFor each full file use a fenced block with language, real relative path and a brief Russian label after |, e.g. html index.html | Главная страница or js game.js | Логика игры.';
     }
     const editsHTML = /\.html?$/i.test(attached?.name || '') || /<(?:!doctype html|html\b)/i.test(messages.at(-2)?.content || '');
     const writesProject = refersToCode || editsHTML || checkRequested === true
       || /^(?:пожалуйста[,.]?\s+)?(?:сделай|создай|разработай|\bbuild\b|\bcreate\b)/i.test(prompt.trim());
     if (!browserReview && process.env.VERCEL === '1' && writesProject && checkRequested !== false) {
-      prepared.at(-1).content += '\nHTML is tested offline. Add a fenced kiony-test JSON array of up to 6 {type,value} steps: click (exact button/link), press (a-z, 0-9, Arrow keys, Space, Enter, Escape, Tab), expectText (visible text). Use the same filenames in HTML links and file fences. Offline CDNs: three@0.184.0/build/three.module.js and cannon-es@0.20.0/dist/cannon-es.js via jsDelivr npm. Report only expected behavior.';
+      hints += '\nHTML is tested offline. Add a fenced kiony-test JSON array of up to 6 {type,value} steps: click (exact button/link), press (a-z, 0-9, Arrow keys, Space, Enter, Escape, Tab), expectText (visible text). Use the same filenames in HTML links and file fences. Offline CDNs: three@0.184.0/build/three.module.js and cannon-es@0.20.0/dist/cannon-es.js via jsDelivr npm. Report only expected behavior.';
     }
-    // Bytes bound byte-level tokenization. The extra allowance covers chat framing.
-    const inputBytes = prepared.reduce((bytes, m) => bytes + Buffer.byteLength(m.content), 0);
     const imageTokens = attached?.type === 'image' ? IMAGE_TOKEN_RESERVE : 0;
-    const inputTokens = inputBytes + prepared.length * 16 + 32 + imageTokens;
+    function packet(history, scale, extra) {
+      const prepared = prepareMessages(history, plan.inTok, selected.historyAsTranscript, scale);
+      prepared.at(-1).content += required + extra;
+      // Bytes bound byte-level tokenization. The extra allowance covers chat framing.
+      const inputBytes = prepared.reduce((bytes, message) => bytes + Buffer.byteLength(message.content), 0);
+      const inputTokens = inputBytes + prepared.length * 16 + 32 + imageTokens;
+      const rates = ratesFor(selected, inputTokens);
+      return { prepared, inputBytes, inputTokens, rates };
+    }
+    const fullInput = packet(messages, 1, hints);
+    const packets = [fullInput];
+    if (messages.length > 1) {
+      packets.push(packet(messages, .4, hints), packet(messages, .14, ''));
+    }
+    if (messages.length > 1 || hints) packets.push(packet(messages.slice(-1), 1, ''));
     const requestedModel = selected.upstream || model;
     const providerOutputCap = checksModelIdentity || (selected.free && selected.provider === 'gateway')
       ? await checkFreePricing(base, requestedModel, selected.provider, apiKey, attached?.type === 'image') : undefined;
-    const rates = ratesFor(selected, inputTokens);
     const off = selected.reasoningLevels?.find(level => level === 'none' || level === 'off');
     const preferred = selected.reasoningLevels?.includes(reasoning) ? reasoning : selected.reasoningEffort;
     const effort = browserReview && off ? off : preferred;
@@ -271,10 +281,13 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const staged = reasoningAllowance > 0 && Boolean(off) && (isKilo || selected.provider === 'gateway');
     quotaKey = keys.current;
     const reservation = await reserveQuota(store, keys, {
-      jobId, modelId: model, model: { name: selected.name, input: rates.input, output: rates.output },
-      plan, cap, inputTokens, reasoningAllowance, staged, providerOutputCap,
+      jobId, modelId: model, model: { name: selected.name, input: fullInput.rates.input, output: fullInput.rates.output },
+      plan, cap, inputTokens: fullInput.inputTokens, reasoningAllowance, staged, providerOutputCap,
+      shorterInputs: packets.slice(1).map(({ inputTokens, rates }) => ({ tokens: inputTokens, input: rates.input, output: rates.output })),
     });
     if (!reservation) return;
+    const { prepared, inputBytes, inputTokens, rates } = packets[reservation.inputIndex ?? 0];
+    contextReduced = Boolean(reservation.inputIndex && messages.length > 1);
 
     const outputLimitParam = selected.outputLimitParam || 'max_tokens';
     if (attached?.type === 'image') {

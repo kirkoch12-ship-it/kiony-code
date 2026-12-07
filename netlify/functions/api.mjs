@@ -306,7 +306,7 @@ async function job(req, cancel = false) {
     : undefined;
   return json(200, { status: j.status, cancelRequested: j.cancelRequested, reply: j.reply,
     reasoningText: j.reasoningText, progress: j.cancelRequested ? undefined : j.progress,
-    charge: j.charge, error: j.error, limit: j.limit, generationCap: j.generationCap,
+    charge: j.charge, error: j.error, limit: j.limit, generationCap: j.generationCap, contextReduced: j.contextReduced,
     retryWithoutReasoning: j.retryWithoutReasoning, usage });
 }
 

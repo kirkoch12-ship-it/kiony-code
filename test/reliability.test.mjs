@@ -649,6 +649,52 @@ await test('Ultra models on Free keep longer paid replies and receive both ends 
   }
 });
 
+await test('A tight daily quota compacts history and allows the final token for a reply', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const store = db();
+  const address = 'compact-history@example.test';
+  const session = await createSession(store, address);
+  const { current } = dailyUsageKeys(address);
+  const seed = t => store.setJSON(current, { r: 1, t, nanos: 0, m: {}, pending: {} });
+  const ask = async messages => {
+    const { body } = await api('chat', { token: session, body: { model: 'qwen3.7-flash', messages } });
+    await background.at(-1);
+    return (await api('job?id=' + body.jobId, { token: session })).body;
+  };
+
+  await seed(18_400);
+  const request = 'Оптимизируй игру под телефон и сохрани управление';
+  const oldCode = '```html\n<!doctype html><html><script>\n' + 'const pixel = 1;\n'.repeat(350) + '</script></html>\n```';
+  const answer = await ask([{ role: 'assistant', content: oldCode }, { role: 'user', content: request }]);
+  assert.equal(answer.status, 'done');
+  assert.equal(answer.contextReduced, true);
+  assert.match(providerPayload.messages.at(-1).content, /Оптимизируй игру под телефон и сохрани управление/);
+  assert.ok(providerPayload.messages[0].content.length < oldCode.length);
+  const reservedInput = providerPayload.messages.reduce((bytes, message) => bytes + Buffer.byteLength(message.content), 0)
+    + providerPayload.messages.length * 16 + 32;
+  assert.equal(reservedInput + providerPayload.max_tokens, 1600);
+
+  const short = 'Да?';
+  const shortest = Buffer.byteLength(short) + 48;
+  await seed(20_000 - shortest - 1);
+  try {
+    gatewayCompletion = { usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      choices: [{ message: { content: 'Да' }, finish_reason: 'length' }] };
+    const last = await ask([{ role: 'user', content: short }]);
+    assert.equal(providerPayload.max_tokens, 1);
+    assert.equal(last.reply, 'Да');
+    assert.equal(last.limit, 'tokens');
+  } finally {
+    gatewayCompletion = undefined;
+  }
+
+  await seed(20_000 - shortest);
+  const calls = providerCalls;
+  const exhausted = await ask([{ role: 'user', content: short }]);
+  assert.match(exhausted.error, /Дневного остатка токенов/);
+  assert.equal(providerCalls, calls);
+});
+
 await test('Weekly paid pools enforce the same daily budgets as monthly subscriptions', async () => {
   const { createSession } = await import('../lib/sessions.mjs');
   const store = db();

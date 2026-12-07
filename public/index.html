@@ -122,12 +122,14 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .chat-history-count{color:#aaa;font-size:13px}
 .msg.err{color:#f87171}
 .msg.hint{color:#e0a458;font-size:13px}
-#active-work{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 12px 2px;padding:6px 0;border-top:1px solid #34373d}
-#stopLine{display:inline-flex;align-items:center;gap:7px;flex:none;min-height:37px;padding:7px 10px;background:#33251e;color:#f3b677;border:1px solid #825835;border-radius:9px;white-space:nowrap;font-size:12px}
-#stopLine:focus-visible{outline:2px solid #f3b677;outline-offset:2px}
-#stopLine:disabled{opacity:.57;cursor:default;animation:none}
-.stop-square{width:9px;height:9px;border-radius:2px;background:currentColor}
-@keyframes stop-breathe{0%,100%{opacity:.58;box-shadow:0 0 0 #d68a3900}50%{opacity:1;box-shadow:0 0 12px #d68a3938}}
+#active-work{flex:none;display:flex;align-items:center;justify-content:space-between;gap:9px;margin:7px 12px 0;padding:6px 7px 6px 11px;min-height:54px;border:1px solid #3a3e48;border-radius:12px;background:linear-gradient(112deg,#272a31,#202126);box-shadow:inset 0 1px 0 #ffffff08}
+#stopLine{display:inline-flex;align-items:center;gap:7px;flex:none;min-height:40px;padding:4px 10px 4px 5px;background:linear-gradient(145deg,#493125,#34231e);color:#ffe0c2;border:1px solid #7e5240;border-radius:9px;white-space:nowrap;font-size:12px;font-weight:700}
+#stopLine:hover:not(:disabled){border-color:#da916d;background:linear-gradient(145deg,#583a2b,#3e2921)}
+#stopLine:focus-visible{outline:2px solid #ffbc96;outline-offset:2px}
+#stopLine:disabled{opacity:.6;cursor:default;animation:none}
+.stop-square{display:grid;place-items:center;width:25px;height:25px;border-radius:6px;background:#ecaa86;color:#3a241d;box-shadow:inset 0 1px 0 #ffe0c29e}
+.stop-square::before{content:"";width:8px;height:8px;border-radius:2px;background:currentColor}
+@keyframes stop-breathe{0%,100%{opacity:.8;box-shadow:0 0 0 #e5a78400}50%{opacity:1;box-shadow:0 0 13px #e5a78445}}
 @media (prefers-reduced-motion:no-preference) and (forced-colors:none){#stopLine:not(:disabled){animation:stop-breathe 2.7s ease-in-out infinite}}
 .msg.limit-warning{display:flex;align-items:flex-start;gap:8px;padding:9px 10px;border:1px solid #84651f;border-radius:8px;background:#342a13;color:#ffe29a;font-size:13px}
 .retry-without-reasoning{display:table;margin-top:8px}
@@ -386,8 +388,8 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
   </div>
 </div>
 
-<div id="log" hidden></div>
 <div id="active-work" hidden></div>
+<div id="log" hidden></div>
 <div id="menu" hidden></div>
 <div id="attachment-bar" hidden><img id="attachment-preview" class="attachment-photo draft" alt="Фото во вложении" hidden><span id="attachment-name"></span><button id="remove-attachment" type="button" aria-label="Убрать вложение">×</button></div>
 <input id="attachment-input" type="file" hidden>
@@ -1744,7 +1746,7 @@ function showLimitErrorHelp(message) {
     showLimitWarning('Остаток бюджета виден в /limits. Попробуй сократить запрос или выбрать модель из Free или Pro.');
   } else if (/^(Денежного лимита на один запрос|Достигнут денежный лимит на один запрос)/.test(message)) {
     showLimitWarning('На один запрос выделяется часть дневного бюджета. Попробуй сократить запрос или снизить уровень рассуждений, если он доступен.');
-  } else if (message.startsWith('Дневного остатка токенов')) showLimitWarning(dailyLimitHelp, 'tokens');
+  } else if (message.startsWith('Дневного остатка токенов')) showLimitWarning('Остаток можно использовать для более короткого сообщения. Дневная квота обновится в 00:00 UTC.');
   else if (message.startsWith('Лимит запросов на сегодня исчерпан')) showLimitWarning(dailyLimitHelp, 'requests');
   else if (/лимит \d+ в день исчерпан$/.test(message)) showLimitWarning('Дневной лимит этой модели обновится на следующий день.');
   else if (message.startsWith('Достигнут доступный остаток дневной квоты токенов')) showLimitWarning(dailyLimitHelp, 'tokens');
@@ -2130,6 +2132,7 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
       await refresh();
     }
     if (hist !== requestHistory) return;
+    if (res.contextReduced && res.status !== 'cancelled') say('hint', 'Часть истории сокращена, чтобы уместить запрос и ответ в дневную квоту.');
     if (res.status === 'cancelled') {
       requestHistory.pop();
       if (res.charge) {
