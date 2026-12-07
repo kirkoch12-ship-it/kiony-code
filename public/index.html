@@ -131,10 +131,19 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .limit-warning-cta{display:block;margin-top:8px;padding:5px 9px;background:#ffe29a;color:#29200e;border:1px solid #ffe29a;border-radius:5px;font:inherit;font-weight:bold}
 .limit-warning-icon{flex:none;font-size:16px;line-height:1.2}
 .generation-status{display:flex;align-items:center;gap:8px;color:#c4cad3}
-.generation-status::before{content:"";flex:none;width:9px;height:9px;border:1px solid #a8b1bf;border-radius:2px;transform:rotate(45deg);margin:0 3px}
+.generation-pixels{width:15px;height:15px;display:grid;grid-template-columns:repeat(3,3px);grid-template-rows:repeat(3,3px);gap:2px;flex:none;color:#b9c2cf}
+.generation-pixels i{background:currentColor;border-radius:1px;opacity:.35}
+.generation-pixels i:nth-child(5){opacity:.95}
+.generation-pixels i:nth-child(odd){color:#e1e5eb}
 .generation-label{color:#c6ccd5;font-weight:600}
 .generation-time{color:#a8afb9;font-variant-numeric:tabular-nums;white-space:nowrap}
 @keyframes generation-sheen{from{background-position:100% 50%}to{background-position:0% 50%}}
+@keyframes generation-pulse{0%,100%{opacity:.22;transform:scale(.78)}45%{opacity:1;transform:scale(1)}}
+@media (prefers-reduced-motion:no-preference){.generation-pixels i{animation:generation-pulse 1.55s ease-in-out infinite;animation-delay:var(--pixel-delay)}}
+.reply-files{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.reply-file-name{display:block;color:#9aa4b2;font-size:11px;overflow-wrap:anywhere}
+.browser-review-stage{margin:8px 0;line-height:1.5}
+.browser-review-stage .generation-status{margin:0}
 @supports (background-clip:text) or (-webkit-background-clip:text){
   @media (prefers-reduced-motion:no-preference) and (forced-colors:none){
     .generation-label{
@@ -503,26 +512,42 @@ function renderReplyCode(container, message) {
   appendReplyProse(prose, message.text.slice(cursor));
 }
 
-function addReplyDownloads(container, message) {
+const namedCodeFile = /^(?:[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\/)*[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\.[a-z0-9]{1,12}$/iu;
+const fileRoles = { css: 'Стили', js: 'JavaScript', mjs: 'JavaScript', ts: 'TypeScript', svg: 'Иллюстрация', json: 'Данные', md: 'Документация' };
+
+function replyFiles(message) {
   const text = message.fileText || message.text;
   const blocks = replyCodeBlocks(text, message.limit || message.fileText).filter(block => block[2].trim() !== 'kiony-test');
-  if (message.editName && blocks.length !== 1) return;
-  let count = 0;
-  for (const block of blocks) {
+  return blocks.map((block, index) => {
     const [, , info, content] = block;
-    const [language = '', filename] = info.trim().split(/\s+/);
-    const surroundingText = text.slice(count ? blocks[count - 1].index + blocks[count - 1][0].length : 0, blocks[count].index);
+    const [spec, caption = ''] = info.trim().split(/\s*\|\s*/, 2);
+    const [language = '', filename] = spec.split(/\s+/);
+    const surroundingText = text.slice(index ? blocks[index - 1].index + blocks[index - 1][0].length : 0, block.index);
     const mentioned = Array.from(surroundingText.matchAll(/`([\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,170}\.[a-z\d]{1,16})`/giu)).at(-1)?.[1];
     const suggested = filename?.replace(/^filename=/, '') || (language.includes('.') ? language : mentioned) || '';
-    const explicitName = /^(?!\.{1,2}$)[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,170}\.[a-z\d]{1,16}$/iu.test(suggested) ? suggested : '';
-    const extension = Object.hasOwn(codeExtensions, language.toLowerCase()) ? codeExtensions[language.toLowerCase()] : '';
-    count++;
-    const title = extension === 'html' ? content.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] : '';
+    const originalName = (blocks.length === 1 && message.editName) || suggested;
+    const explicit = originalName.length <= 180 && namedCodeFile.test(originalName) ? originalName : '';
+    const extension = explicit.split('.').at(-1).toLowerCase()
+      || (Object.hasOwn(codeExtensions, language.toLowerCase()) ? codeExtensions[language.toLowerCase()] : '');
+    const html = extension === 'html' || extension === 'htm';
+    const title = html ? content.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.trim() : '';
     const slug = title?.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 80);
-    const name = message.editName || (explicitName && explicitName.toLowerCase() !== 'index.html' ? explicitName : '')
-      || (slug ? slug + '.html' : explicitName || `code-${count}.${extension || 'txt'}`);
-    const downloadName = block.partial ? (name.includes('.') ? name.replace(/\.([^.]+)$/, '.partial.$1') : name + '.partial') : name;
-    const button = el('button', 'g reply-download', '↓ ' + downloadName + (block.partial ? ' · неполный файл' : ''));
+    const path = explicit || (slug ? slug + '.html' : `code-${index + 1}.${extension || 'txt'}`);
+    const role = html ? (/requestAnimationFrame|WebGL|THREE\.|платформер|\bgame\b/i.test(content) ? 'Игра' : 'Страница') : fileRoles[extension] || 'Файл';
+    const label = caption.trim().slice(0, 72) || (title ? `${role} · ${title.slice(0, 58)}` : role);
+    return { block, path, label, html, named: Boolean(explicit), content };
+  });
+}
+
+function addReplyDownloads(container, message) {
+  const files = replyFiles(message);
+  if (!files.length) return;
+  const downloads = el('div', 'reply-files');
+  for (const { block, path, label, content } of files) {
+    const name = path.split('/').at(-1);
+    const downloadName = block.partial ? name.replace(/\.([^.]+)$/, '.partial.$1') : name;
+    const button = el('button', 'g reply-download', '↓ ' + label + (block.partial ? ' · неполный файл' : ''));
+    button.append(el('span', 'reply-file-name', block.partial ? downloadName : path));
     button.type = 'button';
     button.onclick = () => {
       const url = URL.createObjectURL(new Blob([content], { type: 'application/octet-stream' }));
@@ -534,8 +559,9 @@ function addReplyDownloads(container, message) {
       link.remove();
       setTimeout(() => URL.revokeObjectURL(url), 15000);
     };
-    container.append(button);
+    downloads.append(button);
   }
+  container.append(downloads);
 }
 
 const browserLabels = { desktop: 'Десктоп', mobile: 'Телефон', after: 'После действий' };
@@ -547,11 +573,11 @@ const endsHTMLDocument = html => /<\/(?:html|body)>\s*(?:<!--[\s\S]*?-->\s*)*$/i
 const withoutBrowserScenario = text => text.replace(/(?:^|\n) {0,3}(?:`{3,}|~{3,})kiony-test(?:[ \t\r\n]|$)[\s\S]*$/i, '');
 
 function browserArtifact(message) {
-  const blocks = replyCodeBlocks(message.fileText || message.text, message.limit || message.fileText);
-  const file = blocks.find(block => !block.partial && (/^(?:html\b|[^\s]+\.html?\b)/i.test(block[2].trim())
-    || (blocks.length === 1 && /\.html?$/i.test(message.editName || ''))));
+  const complete = replyFiles(message).filter(file => !file.block.partial);
+  const index = complete.find(file => /(?:^|\/)index\.html?$/i.test(file.path));
+  const file = index || complete.find(file => file.html && startsHTMLDocument(file.content)) || complete.find(file => file.html);
   const plain = withoutBrowserScenario(message.text).trim();
-  const html = file?.[3] ?? (startsHTMLDocument(plain) && endsHTMLDocument(plain) ? plain : '');
+  const html = file?.content ?? (startsHTMLDocument(plain) && endsHTMLDocument(plain) ? plain : '');
   if (!html) return;
   const scenario = replyCodeBlocks(message.text, message.limit).find(block => !block.partial && block[2].trim() === 'kiony-test');
   let steps = [];
@@ -563,7 +589,17 @@ function browserArtifact(message) {
         && (step.type !== 'press' || browserKeys.has(step.value)))) steps = items;
     } catch {}
   }
-  return { html, steps };
+  const entry = file?.path || 'index.html';
+  const seen = new Set([entry]);
+  const sources = file ? [file] : [{ path: entry, content: html }];
+  const assets = [];
+  for (const other of complete) {
+    if (assets.length === 11 || !other.named || seen.has(other.path)) continue;
+    seen.add(other.path);
+    sources.push(other);
+    assets.push({ name: other.path, content: other.content });
+  }
+  return { project: { html, steps, entry, ...(assets.length && { assets }) }, sources };
 }
 
 function renderBrowserReport(container, report) {
@@ -573,6 +609,7 @@ function renderBrowserReport(container, report) {
     layout.append(el('li', null, `${browserLabels[view.kind]} · ${result}${view.overflow ? ' · есть горизонтальное переполнение' : ''}`));
   }
   layout.append(el('li', null, `Ошибки JavaScript · ${report.errors.length}`));
+  if (report.darkFrames?.length) layout.append(el('li', null, `Почти чёрный кадр · ${report.darkFrames.map(kind => browserLabels[kind]).join(', ')}`));
   if (report.blocked) layout.append(el('li', null, `Недоступные ресурсы и сетевые запросы · ${report.blocked}`));
   container.append(layout);
   if (report.errors.length || report.actions.length) {
@@ -615,39 +652,114 @@ function renderBrowserReport(container, report) {
   if (gallery.childElementCount) container.append(gallery);
 }
 
+const browserChecks = new WeakMap();
+
 function addBrowserCheck(container, message) {
   const artifact = browserArtifact(message);
   if (!artifact) return;
   const panel = el('section', 'browser-check');
   const button = el('button', 'g browser-check-start', 'Проверить в браузере');
-  button.toggleAttribute('data-complete-html', startsHTMLDocument(artifact.html));
+  button.toggleAttribute('data-complete-html', startsHTMLDocument(artifact.project.html));
   const status = el('div', 'browser-check-status');
   status.setAttribute('role', 'status');
   const report = el('div', 'browser-check-report');
   report.hidden = status.hidden = true;
   button.type = 'button';
-  button.onclick = async () => {
+  async function check(signal) {
+    if (button.disabled) return;
     button.disabled = true;
     report.hidden = true;
     status.hidden = false;
     status.classList.add('generation-label');
     status.textContent = 'Проверяю в Chromium…';
     try {
-      const result = await call('/browser-check', artifact);
+      const result = await call('/browser-check', browserArtifact(message).project, signal);
       report.replaceChildren();
       renderBrowserReport(report, result);
       report.hidden = false;
       status.textContent = 'Результат браузерной проверки';
+      return result;
     } catch (error) {
-      status.textContent = error.message;
+      status.textContent = signal?.aborted ? 'Проверка остановлена.' : error.message;
     } finally {
       status.classList.remove('generation-label');
       button.disabled = false;
       void refresh();
     }
-  };
+  }
+  button.onclick = () => { if (!busy) void check(); };
   panel.append(button, status, report);
   container.append(panel);
+  browserChecks.set(container, { check, panel });
+}
+
+function browserFindings({ views, errors, actions, blocked, darkFrames = [] }) {
+  return { views, errors, actions, blocked, darkFrames };
+}
+
+function browserProblems({ views, errors, actions, blocked, darkFrames = [] }) {
+  return { load: views.filter(view => !view.loaded || !view.content).length,
+    errors: errors.length, actions: actions.filter(action => !action.passed).length,
+    passed: actions.filter(action => action.passed).length, blocked,
+    overflow: views.filter(view => view.overflow).length, dark: darkFrames.length };
+}
+
+async function reviewImage(screenshots) {
+  const latest = screenshots.find(shot => shot.kind === 'after') || screenshots.find(shot => shot.kind === 'desktop');
+  const frames = [latest, screenshots.find(shot => shot.kind === 'mobile')].filter(Boolean);
+  if (!frames.length) return;
+  const images = await Promise.all(frames.map(async shot => {
+    const image = new Image();
+    image.src = 'data:image/jpeg;base64,' + shot.data;
+    await image.decode();
+    return image;
+  }));
+  const canvas = document.createElement('canvas');
+  const singleWidth = Math.min(640, Math.floor(640 * images[0].width / images[0].height));
+  canvas.width = images.length === 1 ? singleWidth : 640;
+  canvas.height = images.length === 1 ? Math.round(singleWidth * images[0].height / images[0].width) : 402;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#22252c';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  images.forEach((image, i) => {
+    const width = images.length === 1 ? singleWidth : i ? 212 : 416;
+    const height = width * image.height / image.width;
+    ctx.drawImage(image, i ? 428 : 0, (canvas.height - height) / 2, width, height);
+  });
+  return { type: 'image', name: 'browser-review.png', content: canvas.toDataURL('image/png') };
+}
+
+function browserEdits(reply, message, artifact) {
+  let result;
+  try { result = JSON.parse(reply.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')); } catch { return; }
+  if (!Array.isArray(result?.edits) || result.edits.length > 6 || typeof result.summary !== 'string') return;
+  const summary = result.summary.trim().slice(0, 350);
+  if (!result.edits.length) return { summary };
+  const sources = new Map(artifact.sources.map(file => [file.path, { ...file }]));
+  const edited = new Set();
+  for (const edit of result.edits) {
+    const file = sources.get(edit?.file);
+    if (!file || typeof edit.before !== 'string' || !edit.before || typeof edit.after !== 'string') return;
+    const offset = file.content.indexOf(edit.before);
+    if (offset < 0 || file.content.indexOf(edit.before, offset + 1) >= 0 || edit.before === edit.after) return;
+    file.content = file.content.slice(0, offset) + edit.after + file.content.slice(offset + edit.before.length);
+    if (file.block && file.content.split('\n').some(line => line.trim() === file.block[1])) return;
+    edited.add(file);
+  }
+  const entry = sources.get(artifact.project.entry);
+  if (!startsHTMLDocument(entry.content)) return;
+  let text = message.fileText || message.text;
+  for (const file of [...edited].sort((a, b) => (b.block?.index ?? 0) - (a.block?.index ?? 0))) {
+    if (!file.block) {
+      const scenario = text.slice(withoutBrowserScenario(text).length);
+      text = file.content + scenario;
+      continue;
+    }
+    const start = file.block.index + file.block[0].indexOf('\n') + 1;
+    const content = file.content.endsWith('\n') ? file.content : file.content + '\n';
+    text = text.slice(0, start) + content + text.slice(start + file.block[3].length);
+  }
+  return { summary, text };
 }
 
 let pendingAttachment;
@@ -717,11 +829,12 @@ const quotaFields = {
 };
 const formatCost = cost => cost.toFixed(9).replace(/\.?0+$/, '');
 
-function replyCharge(charge) {
+function replyCharge(charge, review = false) {
   const tokens = charge.tokens.toLocaleString('ru-RU');
   const reasoning = charge.reasoningTokens > 0 ? ` (из них рассуждения ${charge.reasoningTokens.toLocaleString('ru-RU')})` : '';
   const cost = formatCost(charge.cost);
-  const label = charge.reserved ? 'Расход с учётом резерва' : 'Расход за запрос';
+  const label = review ? 'Расход модели на автопроверку' + (charge.reserved ? ' с учётом резерва' : '')
+    : charge.reserved ? 'Расход с учётом резерва' : 'Расход за запрос';
   return el('div', 'reply-charge quota-' + charge.pool,
     `${label} · Модели ${modelGroupNames[charge.pool]} · запросы ${charge.requests} · токены ${tokens}${reasoning} · $${cost}`);
 }
@@ -759,9 +872,9 @@ function drawLine(m, shownReasoning) {
     d.append(image);
   }
   else if (m.cls === 'bot' && m.text) {
-    renderReplyCode(d, m);
-    addReplyDownloads(d, m);
-    d.append(copyReplyButton(withoutBrowserScenario(m.text)));
+    const output = el('div', 'reply-output');
+    renderReplyOutput(output, m);
+    d.replaceChildren(output);
     addBrowserCheck(d, m);
   }
   if (m.reasoningText) {
@@ -782,6 +895,7 @@ function drawLine(m, shownReasoning) {
   }
   else if (m.attachmentName) d.append(el('div', 'model-description', '📎 ' + m.attachmentName));
   if (m.charge) d.append(replyCharge(m.charge));
+  if (m.reviewCharge) d.append(replyCharge(m.reviewCharge, true));
   if (m.retry) {
     const retry = el('button', 'g retry-without-reasoning', 'Повторить без рассуждений');
     retry.type = 'button';
@@ -794,6 +908,12 @@ function drawLine(m, shownReasoning) {
   }
   $('#log').appendChild(d);
   return d;
+}
+
+function renderReplyOutput(output, message) {
+  renderReplyCode(output, message);
+  addReplyDownloads(output, message);
+  output.append(copyReplyButton(withoutBrowserScenario(message.fileText || message.text)));
 }
 function draw() { $('#log').innerHTML = ''; logLines.forEach(line => drawLine(line)); $('#log').scrollTop = 1e9; }
 const say = (cls, text, offer, selectedModel) => {
@@ -998,7 +1118,7 @@ function openChat(x) {
   hist = x.msgs.slice(); curId = x.id; curRevision = x.revision;
   logLines = hist.map(h => h.img
     ? { cls: 'bot', img: h.img }
-    : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content, attachmentName: h.attachmentName, attachmentPhoto: h.attachmentPhoto, editName: h.editName, limit: h.limit, fileText: h.fileText, reasoningText: h.reasoningText, charge: h.charge });
+    : { cls: h.role === 'user' ? 'user' : 'bot', text: h.role === 'user' ? '❯ ' + h.content : h.content, attachmentName: h.attachmentName, attachmentPhoto: h.attachmentPhoto, editName: h.editName, limit: h.limit, fileText: h.fileText, reasoningText: h.reasoningText, charge: h.charge, reviewCharge: h.reviewCharge });
   draw();
   say('hint', `Открыт чат: ${x.title}`);
 }
@@ -1020,11 +1140,12 @@ async function refresh() {
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function call(path, body) {
+async function call(path, body, signal) {
   const r = await fetch(API + path, {
     method: body ? 'POST' : 'GET',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
     body: body ? JSON.stringify(body) : undefined,
+    signal,
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
@@ -1432,7 +1553,8 @@ function quotaText(pool, detailed = false) {
   const pending = activeRun?.quota;
   const usage = pending?.pool === pool ? pending : st[usageKey];
   if (!limits || !usage) return '';
-  const approximate = usage.estimated ? '≈' : '';
+  const estimated = usage.estimated || activeRun?.modelPool === pool;
+  const approximate = estimated ? '≈' : '';
   const plan = detailed && pool === 'other' ? ` · план ${st.planName}` : '';
   const budget = limits.bud === undefined ? '' : ` · ${approximate}$${formatCost(usage.c)}/${limits.bud}`;
   let line = `Модели ${modelGroupNames[pool]}${plan} · запросы ${usage.r}/${limits.req} · токены ${approximate}${usage.t}/${limits.tok}${budget} в день`;
@@ -1445,7 +1567,7 @@ function quotaText(pool, detailed = false) {
     if (names) line += ' Модели: ' + names + '.';
   }
   if (limits.requestBudgetPercent) line += ` Один платный запрос использует до ${limits.requestBudgetPercent}% дневного бюджета.`;
-  if (usage.estimated) line += ' ≈ — предварительный расход.';
+  if (estimated) line += ' ≈ — предварительный расход.';
   return line;
 }
 
@@ -1544,12 +1666,19 @@ function showLimitErrorHelp(message) {
   else if (/^(Дневной лимит приостановлен|Провайдер превысил выделенный лимит)/.test(message)) showLimitWarning('Расход провайдера вышел за выделенный лимит. Дождись обновления дневных лимитов.');
 }
 
-function generationStatus() {
+function generationStatus(label = 'Работает') {
   const line = el('div', 'msg generation-status');
   line.setAttribute('role', 'status');
   const time = el('span', 'generation-time');
   time.setAttribute('aria-hidden', 'true');
-  line.append(el('span', 'generation-label', 'Работает'), time);
+  const pixels = el('span', 'generation-pixels');
+  pixels.setAttribute('aria-hidden', 'true');
+  for (const delay of [0, .29, .14, .48, .16, .53, .33, .66, .23]) {
+    const pixel = el('i');
+    pixel.style.setProperty('--pixel-delay', `-${delay + .1}s`);
+    pixels.append(pixel);
+  }
+  line.append(pixels, el('span', 'generation-label', label), time);
   const start = performance.now();
   function updateTime() {
     const seconds = Math.floor((performance.now() - start) / 1000);
@@ -1643,10 +1772,139 @@ function replyPreview(activity) {
   };
 }
 
+async function requestChat(payload, currentRun, selected, onProgress) {
+  currentRun.modelPool = selected.free ? 'free' : selected.plus ? 'plus' : selected.pro ? 'pro' : 'other';
+  currentRun.quota = undefined;
+  renderQuotaCounters();
+  try {
+    const { jobId, waitMs } = await call('/chat', payload);
+    const query = '?id=' + encodeURIComponent(jobId);
+    const deadline = Date.now() + (waitMs || 315000);
+    let res;
+    let nextUsagePoll = 0;
+    for (;;) {
+      if (!currentRun.cancelRequested || res?.cancelRequested) await sleep(850);
+      const cancelling = currentRun.cancelRequested && !res?.cancelRequested;
+      const withUsage = Date.now() >= nextUsagePoll;
+      try {
+        const usageQuery = query + (withUsage ? '&usage=1' : '');
+        res = cancelling ? await call('/job/cancel' + usageQuery, {}) : await call('/job' + usageQuery);
+      } catch (error) {
+        if (!cancelling || error.status === 401 || Date.now() > deadline) throw error;
+        await sleep(1500);
+        continue;
+      }
+      if (withUsage) nextUsagePoll = Date.now() + 1600;
+      if (res.usage) {
+        currentRun.quota = res.usage;
+        if (res.status !== 'pending') {
+          const [, key] = quotaFields[res.usage.pool];
+          st[key] = { ...st[key], ...res.usage };
+        }
+        renderQuotaCounters();
+      }
+      if (res.status !== 'pending') break;
+      if (res.progress && !currentRun.cancelRequested && onProgress) onProgress(res.progress);
+      if (Date.now() > deadline) throw new Error('Истекло время ожидания ответа. Выбери другую модель: /models');
+    }
+    return res;
+  } finally {
+    currentRun.modelPool = undefined;
+    currentRun.quota = undefined;
+    renderQuotaCounters();
+  }
+}
+
+async function reviewGeneratedProject({ currentRun, replyElement, replyLine, turn, text, selected }) {
+  const controls = browserChecks.get(replyElement);
+  const artifact = browserArtifact(replyLine);
+  const stage = el('section', 'browser-review-stage');
+  controls.panel.append(stage);
+  const signal = currentRun.reviewAbort.signal;
+  let activity;
+  const status = el('div', 'browser-check-status');
+  status.setAttribute('role', 'status');
+  stage.append(status);
+  const startStage = label => {
+    activity?.stop();
+    activity = generationStatus(label);
+    stage.insertBefore(activity.line, status);
+  };
+  startStage('Проверяет проект');
+  try {
+    const initial = await controls.check(signal);
+    if (!initial || signal.aborted) return;
+    const nextCheckAt = Date.now() + (initial.retryAfterMs || 0);
+    const before = browserProblems(initial);
+    const { passed, ...findings } = before;
+    const hasProblems = Object.values(findings).some(Boolean);
+    const pro = st.proLimits && st.proUsage && st.proUsage.r < st.proLimits.req && st.proUsage.t < st.proLimits.tok;
+    const vision = selected.vision ? selected : pro && st.models.find(model => model.pro && model.vision && model.cap);
+    if (!hasProblems && !vision) return;
+    const image = vision ? await reviewImage(initial.screenshots).catch(() => undefined) : undefined;
+    if (signal.aborted || (!hasProblems && !image)) return;
+    const reviewer = image ? vision : selected;
+    const reviewLabel = image ? 'Изучает скриншоты и результаты' : 'Разбирает результаты проверки';
+    startStage(reviewer.id === selected.id ? reviewLabel : `${reviewLabel} · ${reviewer.name}`);
+    const response = await requestChat({ model: reviewer.id, checkRequested: false, attachment: image,
+      messages: [{ role: 'user', content: 'Проверь реализацию исходной задачи: ' + text.slice(0, 650) }],
+      browserReview: { project: artifact.project, report: JSON.stringify(browserFindings(initial)) },
+    }, currentRun, reviewer);
+    if (response.charge?.requests) {
+      turn.reviewCharge = replyLine.reviewCharge = response.charge;
+      replyElement.append(replyCharge(response.charge, true));
+    }
+    if (signal.aborted) return;
+    if (response.status !== 'done' || response.limit) throw new Error(response.error || 'Модель не завершила разбор в пределах доступной квоты.');
+    const revision = browserEdits(response.reply, replyLine, artifact);
+    if (!revision) throw new Error('Модель не вернула применимое исправление.');
+    if (!revision.text) {
+      status.textContent = hasProblems ? 'В отчёте есть замечания. Модель не внесла правок.'
+        : revision.summary || 'Модель завершила визуальную проверку.';
+      return;
+    }
+    const updated = { ...replyLine, text: revision.text, fileText: undefined, limit: undefined };
+    const candidate = browserArtifact(updated);
+    if (!candidate) throw new Error('После правок не удалось собрать HTML-проект.');
+    startStage('Проверяет исправление');
+    const remaining = Math.max(0, nextCheckAt - Date.now());
+    const waitUntilRetry = remaining ? new Promise(resolve => {
+      const timer = setTimeout(resolve, remaining);
+      signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+    }) : undefined;
+    if (waitUntilRetry) await waitUntilRetry;
+    if (signal.aborted) return;
+    const checked = await call('/browser-check', candidate.project, signal);
+    if (signal.aborted) return;
+    const after = browserProblems(checked);
+    const keys = Object.keys(findings);
+    const regression = after.passed < passed || keys.some(key => after[key] > before[key]);
+    const improved = after.passed > passed || keys.some(key => after[key] < before[key]);
+    if (regression || (hasProblems && !improved)) {
+      status.textContent = 'Повторная проверка не подтвердила исправление. Сохранена исходная версия.';
+      return;
+    }
+    Object.assign(replyLine, updated);
+    Object.assign(turn, { content: revision.text, fileText: undefined, limit: undefined });
+    renderReplyOutput(replyElement.querySelector('.reply-output'), replyLine);
+    const remainingProblems = keys.some(key => after[key] > 0);
+    status.textContent = `Исправление применено после повторной проверки.${remainingProblems ? ' Остались замечания.' : ''}${revision.summary ? ' ' + revision.summary : ''}`;
+    const results = el('div', 'browser-check-report');
+    renderBrowserReport(results, checked);
+    stage.append(results);
+  } catch (error) {
+    if (!signal.aborted) status.textContent = 'Автоисправление не завершилось. ' + error.message;
+  } finally {
+    activity?.stop();
+    if (signal.aborted) status.textContent = 'Автопроверка остановлена.';
+  }
+}
+
 function stopGeneration() {
   if (!activeRun) return;
   if (activeRun.finished) { activeRun.preview.remove(); return; }
   activeRun.cancelRequested = true;
+  activeRun.reviewAbort?.abort();
   activeRun.stopLine.textContent = '■ Останавливаю…';
   activeRun.stopLine.disabled = true;
 }
@@ -1688,37 +1946,9 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
       const excerpt = continuation && index === turns.length - 2 ? full.slice(-120000) : full.slice(0, 120000);
       return { role, content: excerpt, continuation: isContinuation };
     });
-    const { jobId, waitMs } = await call('/chat', { model: selected.id, messages, attachment: attachment ?? undefined,
-      reasoning: level === 'auto' ? undefined : level, checkRequested: checkDisabled ? false : checkRequested || undefined });
-    const query = '?id=' + encodeURIComponent(jobId);
-    const deadline = Date.now() + (waitMs || 315000);
-    let res;
-    let nextUsagePoll = 0;
-    for (;;) {
-      if (!currentRun.cancelRequested || res?.cancelRequested) await sleep(850);
-      const cancelling = currentRun.cancelRequested && !res?.cancelRequested;
-      const withUsage = Date.now() >= nextUsagePoll;
-      try {
-        const usageQuery = query + (withUsage ? '&usage=1' : '');
-        res = cancelling ? await call('/job/cancel' + usageQuery, {}) : await call('/job' + usageQuery);
-      } catch (error) {
-        if (!cancelling || error.status === 401 || Date.now() > deadline) throw error;
-        await sleep(1500);
-        continue;
-      }
-      if (withUsage) nextUsagePoll = Date.now() + 1600;
-      if (res.usage) {
-        currentRun.quota = res.usage;
-        if (res.status !== 'pending') {
-          const [, key] = quotaFields[res.usage.pool];
-          st[key] = { ...st[key], ...res.usage };
-        }
-        renderQuotaCounters();
-      }
-      if (res.status !== 'pending') break;
-      if (res.progress && !currentRun.cancelRequested && hist === requestHistory) preview.update(res.progress);
-      if (Date.now() > deadline) throw new Error('Истекло время ожидания ответа. Выбери другую модель: /models');
-    }
+    const res = await requestChat({ model: selected.id, messages, attachment: attachment ?? undefined,
+      reasoning: level === 'auto' ? undefined : level, checkRequested: checkDisabled ? false : checkRequested || undefined },
+    currentRun, selected, progress => { if (hist === requestHistory) preview.update(progress); });
     currentRun.finished = true;
     activity.stop();
     stopLine.remove();
@@ -1756,14 +1986,11 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
     if (hist !== requestHistory) return;
     if (preview.details() && currentRun.cancelRequested) preview.details().open = false;
     preview.remove();
-    hist.push({ role: 'assistant', content: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge });
+    const turn = { role: 'assistant', content: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge };
+    hist.push(turn);
     const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge };
     logLines.push(replyLine);
     const replyElement = drawLine(replyLine, preview.details());
-    if (res.status === 'done' && !currentRun.cancelRequested && !checkDisabled) {
-      const selector = checkRequested ? '.browser-check-start' : '.browser-check-start[data-complete-html]';
-      replyElement.querySelector(selector)?.click();
-    }
     $('#log').scrollTop = 1e9;
     const cap = res.generationCap ? ` (${res.generationCap.toLocaleString('ru-RU')} токенов)` : '';
     if (res.limit === 'tokens') showLimitWarning(`Достигнут доступный остаток дневной квоты токенов${cap}. ${dailyLimitHelp}`, 'tokens');
@@ -1778,6 +2005,20 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
       say('hint', 'Полученная часть ответа сохранена. Можно попросить продолжить с места остановки.');
     }
     await saveChat();
+    if (hist === requestHistory && res.status === 'done' && !currentRun.cancelRequested && !checkDisabled) {
+      const complete = replyElement.querySelector('.browser-check-start[data-complete-html]');
+      if (complete) {
+        currentRun.reviewAbort = new AbortController();
+        currentRun.finished = false;
+        $('#log').append(stopLine);
+        $('#log').scrollTop = 1e9;
+        await reviewGeneratedProject({ currentRun, replyElement, replyLine, turn, text, selected });
+        currentRun.finished = true;
+        if (hist === requestHistory) await saveChat();
+      } else if (checkRequested) {
+        await browserChecks.get(replyElement)?.check();
+      }
+    }
   } catch (e) {
     if (!currentRun.finished || requestHistory.at(-1)?.role === 'user') requestHistory.pop();
     if (hist === requestHistory) {

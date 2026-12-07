@@ -682,6 +682,11 @@ await test('Browser checks require authentication, restrict actions and reserve 
   assert.equal(browserCheckInput({ html: html + 'А'.repeat(90_000) }), null);
   assert.equal(browserCheckInput({ html, steps: [{ type: 'navigate', value: 'https://example.com' }] }), null);
   assert.equal(browserCheckInput({ html, steps: [{ type: 'press', value: 'Control+L' }] }), null);
+  const project = { ...valid, entry: 'game/index.html', assets: [{ name: 'game/js/start.js', content: 'const start = true;' }] };
+  assert.deepEqual(browserCheckInput(project), project);
+  assert.equal(browserCheckInput({ ...project, entry: '../index.html' }), null);
+  assert.equal(browserCheckInput({ ...project, assets: [{ name: 'game/index.html', content: html }] }), null);
+  assert.equal(browserCheckInput({ ...project, assets: [{ name: 'game/a.js', content: 'a'.repeat(160_000) }] }), null);
   assert.equal((await api('browser-check', { body: valid })).status, 401);
   assert.equal((await api('browser-check', { token, body: { html: 'invalid' } })).status, 400);
   const store = db();
@@ -714,6 +719,24 @@ await test('A request to create a game invites a browser scenario without requir
   const { body: generated } = await api('job?id=' + body.jobId, { token });
   assert.equal(generated.status, 'done');
   assert.match(providerPayload.messages.at(-1).content, /fenced kiony-test JSON array/);
+});
+
+await test('Browser review sends the local project, test findings and image in one metered turn', async () => {
+  const content = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lL8AAAAASUVORK5CYII=';
+  const request = await api('chat', { token, body: { model: 'gemini-3-8-flash', messages: [{ role: 'user', content: 'Проверь игру' }],
+    attachment: { type: 'image', name: 'browser-review.png', content }, checkRequested: false,
+    browserReview: { project: { html: '<html><button>Start</button></html>', entry: 'index.html', assets: [{ name: 'game.js', content: 'broken();' }] },
+      report: '{"errors":["broken is not defined"]}' },
+  } });
+  await background.at(-1);
+  const { body: checked } = await api('job?id=' + request.body.jobId, { token });
+  assert.equal(checked.status, 'done');
+  assert.equal(checked.charge.pool, 'plus');
+  assert.equal(checked.charge.requests, 1);
+  const parts = coarenaRequests.at(-1).messages.at(-1).content;
+  assert.match(parts[0].text, /broken is not defined/);
+  assert.match(parts[0].text, /game\.js/);
+  assert.deepEqual(parts[1], { type: 'image_url', image_url: { url: content } });
 });
 
 await test('Coarena vision models accept the same inline image path and use the Plus quota', async () => {

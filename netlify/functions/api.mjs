@@ -9,7 +9,7 @@ import { createSession, revokeSession, sessionEmail } from '../../lib/sessions.m
 import { redeemCode } from '../../lib/redemption.mjs';
 import { cancelChatJob, chatRuntimeMs, finishChatJob, getChatJob } from '../../lib/chat-jobs.mjs';
 import { chatHistory } from '../../lib/history.mjs';
-import { browserCheckInput, browserCheckUsage, reserveBrowserCheck, runBrowserCheck } from '../../lib/browser-check.mjs';
+import { browserCheckCooldownMs, browserCheckInput, browserCheckUsage, reserveBrowserCheck, runBrowserCheck } from '../../lib/browser-check.mjs';
 
 export const config = { path: '/api/*' };
 
@@ -264,11 +264,11 @@ async function me(req) {
   });
 }
 
-async function startNetlifyChat(req, { jobId, model, messages, reasoning, attachment, checkRequested }) {
+async function startNetlifyChat(req, { jobId, model, messages, reasoning, attachment, checkRequested, browserReview }) {
   const response = await fetch(new URL('/.netlify/functions/chat-background', req.url), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jobId, token: tokenOf(req), model, messages, reasoning, attachment, checkRequested }),
+    body: JSON.stringify({ jobId, token: tokenOf(req), model, messages, reasoning, attachment, checkRequested, browserReview }),
   });
   if (!response.ok) throw new Error(`фоновая функция не запустилась (код ${response.status})`);
 }
@@ -276,13 +276,13 @@ async function startNetlifyChat(req, { jobId, model, messages, reasoning, attach
 async function chatStart(req, startChat) {
   const email = await userOf(req);
   if (!email) return json(401, { error: 'Нужен вход' });
-  const { model, messages, reasoning, attachment, checkRequested } = await req.json();
+  const { model, messages, reasoning, attachment, checkRequested, browserReview } = await req.json();
   if (!Array.isArray(messages) || !messages.length) return json(400, { error: 'Пустой запрос' });
 
   const jobId = crypto.randomUUID();
   await db().setJSON(`job:${jobId}`, { email, status: 'pending' });
   try {
-    await startChat(req, { jobId, email, model, messages, reasoning, attachment,
+    await startChat(req, { jobId, email, model, messages, reasoning, attachment, browserReview,
       checkRequested: typeof checkRequested === 'boolean' ? checkRequested : undefined });
   } catch {
     await finishChatJob(db(), `job:${jobId}`, email, { status: 'error', error: 'Не удалось запустить обработку запроса' });
@@ -347,8 +347,10 @@ async function browserCheck(req) {
   const { plan } = effective(await loadUser(email));
   const limit = await reserveBrowserCheck(db(), email, PLANS[plan].browserChecks);
   if (limit) return json(429, { error: limit });
+  const nextStart = Date.now() + browserCheckCooldownMs;
   try {
-    return json(200, await runBrowserCheck(input));
+    const report = await runBrowserCheck(input);
+    return json(200, { ...report, retryAfterMs: Math.max(0, nextStart - Date.now()) });
   } catch (error) {
     console.warn('Kiony Code browser check:', error.name, /^Browser (?:installation|check) exited with \d+$/.test(error.message) ? error.message : '');
     return json(503, { error: 'Браузерная проверка не завершилась. Попробуй позже.' });
