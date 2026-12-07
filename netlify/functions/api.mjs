@@ -9,6 +9,7 @@ import { createSession, revokeSession, sessionEmail } from '../../lib/sessions.m
 import { redeemCode } from '../../lib/redemption.mjs';
 import { cancelChatJob, chatRuntimeMs, finishChatJob, getChatJob } from '../../lib/chat-jobs.mjs';
 import { chatHistory } from '../../lib/history.mjs';
+import { browserCheckInput, reserveBrowserCheck, runBrowserCheck } from '../../lib/browser-check.mjs';
 
 export const config = { path: '/api/*' };
 
@@ -260,11 +261,11 @@ async function me(req) {
   });
 }
 
-async function startNetlifyChat(req, { jobId, model, messages, reasoning, attachment }) {
+async function startNetlifyChat(req, { jobId, model, messages, reasoning, attachment, checkRequested }) {
   const response = await fetch(new URL('/.netlify/functions/chat-background', req.url), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jobId, token: tokenOf(req), model, messages, reasoning, attachment }),
+    body: JSON.stringify({ jobId, token: tokenOf(req), model, messages, reasoning, attachment, checkRequested }),
   });
   if (!response.ok) throw new Error(`фоновая функция не запустилась (код ${response.status})`);
 }
@@ -272,13 +273,13 @@ async function startNetlifyChat(req, { jobId, model, messages, reasoning, attach
 async function chatStart(req, startChat) {
   const email = await userOf(req);
   if (!email) return json(401, { error: 'Нужен вход' });
-  const { model, messages, reasoning, attachment } = await req.json();
+  const { model, messages, reasoning, attachment, checkRequested } = await req.json();
   if (!Array.isArray(messages) || !messages.length) return json(400, { error: 'Пустой запрос' });
 
   const jobId = crypto.randomUUID();
   await db().setJSON(`job:${jobId}`, { email, status: 'pending' });
   try {
-    await startChat(req, { jobId, email, model, messages, reasoning, attachment });
+    await startChat(req, { jobId, email, model, messages, reasoning, attachment, checkRequested: checkRequested === true });
   } catch {
     await finishChatJob(db(), `job:${jobId}`, email, { status: 'error', error: 'Не удалось запустить обработку запроса' });
   }
@@ -333,6 +334,22 @@ async function history(req) {
   return json(status, body);
 }
 
+async function browserCheck(req) {
+  const email = await userOf(req);
+  if (!email) return json(401, { error: 'Нужен вход' });
+  const input = browserCheckInput(await req.json().catch(() => null));
+  if (!input) return json(400, { error: 'Для проверки нужен HTML до 160 КБ и до шести допустимых действий.' });
+  if (process.env.VERCEL !== '1') return json(503, { error: 'Браузерная проверка доступна в версии Kiony Code на Vercel.' });
+  const limit = await reserveBrowserCheck(db(), email);
+  if (limit) return json(429, { error: limit });
+  try {
+    return json(200, await runBrowserCheck(input));
+  } catch (error) {
+    console.warn('Kiony Code browser check:', error.name, /^Browser (?:installation|check) exited with \d+$/.test(error.message) ? error.message : '');
+    return json(503, { error: 'Браузерная проверка не завершилась. Попробуй позже.' });
+  }
+}
+
 export async function handleApi(req, path, startChat = startNetlifyChat) {
   try {
     if (path === '/api/owner/accounts' && req.method === 'POST') return await ownerAccounts(req);
@@ -346,6 +363,7 @@ export async function handleApi(req, path, startChat = startNetlifyChat) {
     if (path === '/api/auth') return await auth(req);
     if (path === '/api/logout' && req.method === 'POST') return await logout(req);
     if (path === '/api/history' && ['GET', 'POST'].includes(req.method)) return await history(req);
+    if (path === '/api/browser-check' && req.method === 'POST') return await browserCheck(req);
     if (path === '/api/me') return await me(req);
     if (path === '/api/chat') return await chatStart(req, startChat);
     if (path === '/api/job') return await job(req);

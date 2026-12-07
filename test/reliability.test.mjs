@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { limitReplyText, readCompletionStream, splitCompletionText } from '../lib/provider-stream.mjs';
+import { browserCheckInput, reserveBrowserCheck } from '../lib/browser-check.mjs';
 
 const email = 'audit-user@example.test';
 const records = new Map();
@@ -668,6 +669,26 @@ await test('Weekly paid pools enforce the same daily budgets as monthly subscrip
     assert.equal(coarenaRequests.length + providerCalls, prevCalls);
     assert.equal((await store.get(current, { type: 'json' })).nanos, nanos);
   }
+});
+
+await test('Browser checks require authentication, restrict actions and reserve starts atomically', async () => {
+  const html = '<!doctype html><button>Начать</button>';
+  const valid = { html, steps: [{ type: 'click', value: 'Начать' }, { type: 'press', value: 'ArrowRight' }] };
+  assert.deepEqual(browserCheckInput(valid), valid);
+  assert.equal(browserCheckInput({ html: 'https://example.com' }), null);
+  assert.equal(browserCheckInput({ html: html + 'А'.repeat(90_000) }), null);
+  assert.equal(browserCheckInput({ html, steps: [{ type: 'navigate', value: 'https://example.com' }] }), null);
+  assert.equal(browserCheckInput({ html, steps: [{ type: 'press', value: 'Control+L' }] }), null);
+  assert.equal((await api('browser-check', { body: valid })).status, 401);
+  assert.equal((await api('browser-check', { token, body: { html: 'invalid' } })).status, 400);
+  const store = db();
+  const results = await Promise.all([
+    reserveBrowserCheck(store, 'browser-check@example.test'),
+    reserveBrowserCheck(store, 'browser-check@example.test'),
+  ]);
+  assert.equal(results.filter(result => result === undefined).length, 1);
+  assert.ok(results.some(result => result?.startsWith('Следующая проверка')));
+  assert.equal(await reserveBrowserCheck(store, 'separate-browser-check@example.test'), undefined);
 });
 
 await test('Coarena vision models accept the same inline image path and use the Plus quota', async () => {

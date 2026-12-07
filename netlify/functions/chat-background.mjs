@@ -176,12 +176,12 @@ function coarenaSubstitution(response, result, requestedModel) {
 }
 
 export default async (req) => {
-  const { jobId, token, model, messages, reasoning, attachment } = await req.json();
+  const { jobId, token, model, messages, reasoning, attachment, checkRequested } = await req.json();
   const email = validToken(token) ? await sessionEmail(db(), token) : null;
-  if (email) await runChat({ jobId, email, model, messages, reasoning, attachment });
+  if (email) await runChat({ jobId, email, model, messages, reasoning, attachment, checkRequested });
 };
 
-export async function runChat({ jobId, email, model, messages, reasoning, attachment }) {
+export async function runChat({ jobId, email, model, messages, reasoning, attachment, checkRequested }) {
   // Leave time to write the final job and settle usage before the host stops the worker.
   const deadline = AbortSignal.timeout(chatRuntimeMs() - 18000);
   const store = db();
@@ -230,6 +230,9 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const refersToCode = /файл|код|сайт|игр[ауые]|хтмл|\b(html|file|code|website|game)\b/i.test(prompt);
     if (!attached && !latest?.continuation && refersToCode) {
       prepared.at(-1).content += '\nЕсли выдаёшь код для целого файла, помести его в закрытый блок кода и укажи после языка имя файла с расширением. Используй имя из запроса или придумай его по названию проекта, например html star-racer.html.';
+    }
+    if (checkRequested === true && !latest?.continuation) {
+      prepared.at(-1).content += '\nЕсли создаёшь HTML, верни один полный файл. Его проверит Chromium без доступа к сети. Для Three.js доступен модуль https://cdn.jsdelivr.net/npm/three@0.184.0/build/three.module.js. После HTML можно добавить закрытый блок kiony-test с массивом до 6 JSON-объектов {type,value}. Действия: click по точному имени кнопки или ссылки, press с ArrowLeft/ArrowRight/ArrowUp/ArrowDown/Space/Enter/Escape/Tab/w/a/s/d/r, expectText для проверки видимого текста. Не сообщай о результатах ещё не выполненной проверки.';
     }
     // Bytes bound byte-level tokenization. The extra allowance covers chat framing.
     const inputBytes = prepared.reduce((bytes, m) => bytes + Buffer.byteLength(m.content), 0);

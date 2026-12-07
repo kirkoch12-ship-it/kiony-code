@@ -171,6 +171,16 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .paperclip::after{content:"";position:absolute;left:1.5px;top:5px;width:4px;height:10px;border:1.5px solid currentColor;border-top:0;border-radius:0 0 4px 4px}
 .reply-code{max-width:100%;overflow:auto;margin:8px 0;padding:10px 12px;border:1px solid #414141;border-radius:8px;background:#141414;color:#e5e5e5;white-space:pre;word-break:normal}
 .reply-download{display:block;max-width:100%;overflow-wrap:anywhere;margin-bottom:6px}
+.browser-check{margin:10px 0 6px;padding:10px;border-left:2px solid #8996aa;border-radius:6px;background:#20232a;white-space:normal}
+.browser-check-status{margin-top:6px;color:#bfc8d6;font-size:13px}
+.browser-check-report{display:grid;gap:8px;margin-top:8px;font-size:13px}
+.browser-check-report ul{margin:3px 0;padding-inline-start:20px;overflow-wrap:anywhere}
+.browser-check-shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px}
+.browser-check-shot{margin:0;border:1px solid #3c4654;border-radius:7px;overflow:hidden;background:#191c23}
+.browser-check-shot img{display:block;width:100%;max-height:250px;object-fit:contain;background:#15181e}
+.browser-check-shot figcaption{padding:6px 8px;display:flex;flex-wrap:wrap;align-items:center;gap:7px 10px;color:#c9d5e6}
+.browser-check-shot a{color:#b6cffa}
+.browser-check-shot button{font-size:12px;padding:4px 7px}
 .model-vision{margin-left:8px;color:#adc9f9;font-size:.85em}
 #inbox .p{color:#d97757}
 #in{flex:1;background:none;border:0;color:#fff;font:inherit;outline:none;min-width:0}
@@ -378,7 +388,7 @@ const CMDS = [
   ['/models', 'выбрать модель'], ['/plans', 'тарифы и подписка'], ['/limits', 'лимиты на сегодня'],
   ['/code', 'ввести код активации'], ['/settings', 'настройки'], ['/clear', 'очистить чат'],
   ['/history', 'сохранённые чаты'], ['/open', 'открыть чат из истории'], ['/new', 'новый чат'],
-  ['/help', 'помощь'], ['/logout', 'выйти'],
+  ['/test', 'проверить последнюю HTML-страницу'], ['/help', 'помощь'], ['/logout', 'выйти'],
 ];
 let token = localStorage.getItem('kc_token') || '';
 let st = null, model = '', hist = [], busy = false, activeRun = null;
@@ -483,9 +493,11 @@ function renderReplyCode(container, message) {
   let cursor = 0;
   for (const block of blocks) {
     appendReplyProse(prose, message.text.slice(cursor, block.index));
-    const pre = el('pre', 'reply-code');
-    pre.append(el('code', null, block[3]));
-    prose.append(pre);
+    if (block[2].trim() !== 'kiony-test') {
+      const pre = el('pre', 'reply-code');
+      pre.append(el('code', null, block[3]));
+      prose.append(pre);
+    }
     cursor = block.index + block[0].length;
   }
   appendReplyProse(prose, message.text.slice(cursor));
@@ -493,7 +505,7 @@ function renderReplyCode(container, message) {
 
 function addReplyDownloads(container, message) {
   const text = message.fileText || message.text;
-  const blocks = replyCodeBlocks(text, message.limit || message.fileText);
+  const blocks = replyCodeBlocks(text, message.limit || message.fileText).filter(block => block[2].trim() !== 'kiony-test');
   if (message.editName && blocks.length !== 1) return;
   let count = 0;
   for (const block of blocks) {
@@ -524,6 +536,114 @@ function addReplyDownloads(container, message) {
     };
     container.append(button);
   }
+}
+
+const browserLabels = { desktop: 'Десктоп', mobile: 'Телефон', after: 'После действий' };
+const browserKeys = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'Enter', 'Escape', 'Tab', 'w', 'a', 's', 'd', 'r']);
+const wantsBrowserCheck = text => /протестир|скриншот|проверь|проверить|\b(?:test|screenshot)\b/i.test(text)
+  && !/не\s+(?:провер|тест|делай\s+скрин)/i.test(text);
+const withoutBrowserScenario = text => text.replace(/(?:^|\n) {0,3}(?:`{3,}|~{3,})kiony-test(?:[ \t\r\n]|$)[\s\S]*$/i, '');
+
+function browserArtifact(message) {
+  const blocks = replyCodeBlocks(message.fileText || message.text, message.limit || message.fileText);
+  const file = blocks.find(block => !block.partial && (/^(?:html\b|[^\s]+\.html?\b)/i.test(block[2].trim())
+    || (blocks.length === 1 && /\.html?$/i.test(message.editName || ''))));
+  const plain = withoutBrowserScenario(message.text).trim();
+  const html = file?.[3] ?? (/^(?:<!doctype html\b|<html\b)/i.test(plain) && /<\/html>$/i.test(plain) ? plain : '');
+  if (!html) return;
+  const scenario = replyCodeBlocks(message.text, message.limit).find(block => !block.partial && block[2].trim() === 'kiony-test');
+  let steps = [];
+  if (scenario) {
+    try {
+      const items = JSON.parse(scenario[3]);
+      if (Array.isArray(items) && items.length <= 6 && items.every(step => step && ['click', 'press', 'expectText'].includes(step.type)
+        && typeof step.value === 'string' && step.value.trim() && step.value.length <= 100
+        && (step.type !== 'press' || browserKeys.has(step.value)))) steps = items;
+    } catch {}
+  }
+  return { html, steps };
+}
+
+function renderBrowserReport(container, report) {
+  const layout = el('ul');
+  for (const view of report.views) {
+    const result = !view.loaded ? 'страница не загрузилась' : view.content ? 'содержимое отображается' : 'видимое содержимое не найдено';
+    layout.append(el('li', null, `${browserLabels[view.kind]} · ${result}${view.overflow ? ' · есть горизонтальное переполнение' : ''}`));
+  }
+  layout.append(el('li', null, `Ошибки JavaScript · ${report.errors.length}`));
+  if (report.blocked) layout.append(el('li', null, `Недоступные ресурсы и сетевые запросы · ${report.blocked}`));
+  container.append(layout);
+  if (report.errors.length || report.actions.length) {
+    const details = el('details');
+    details.append(el('summary', null, 'Действия и ошибки'));
+    const list = el('ul');
+    for (const action of report.actions) {
+      const verb = { click: 'Нажатие', press: 'Клавиша', expectText: 'Поиск текста' }[action.type];
+      list.append(el('li', null, `${verb} «${action.value}» · ${action.passed ? 'прошло' : 'не прошло'}`));
+    }
+    for (const error of report.errors) list.append(el('li', null, error));
+    details.append(list);
+    container.append(details);
+  }
+  const gallery = el('div', 'browser-check-shots');
+  for (const shot of report.screenshots) {
+    const name = browserLabels[shot.kind];
+    const filename = `preview-${shot.kind}.jpg`;
+    const src = 'data:image/jpeg;base64,' + shot.data;
+    const figure = el('figure', 'browser-check-shot');
+    const img = el('img');
+    img.src = src;
+    img.alt = `Скриншот · ${name}`;
+    const caption = el('figcaption', null, name);
+    const download = el('a', null, 'Скачать');
+    download.href = src;
+    download.download = filename;
+    const attach = el('button', 'g', 'Передать модели');
+    attach.type = 'button';
+    attach.onclick = async () => {
+      if (busy || pendingAttachment) return say('hint', 'Закончи текущий запрос или убери вложение, чтобы прикрепить снимок.');
+      const blob = await fetch(src).then(response => response.blob());
+      await readAttachment(new File([blob], filename, { type: 'image/jpeg' }));
+      if (!$('#in').value) $('#in').value = 'Проверь этот скриншот и предложи исправления.';
+    };
+    caption.append(download, attach);
+    figure.append(img, caption);
+    gallery.append(figure);
+  }
+  if (gallery.childElementCount) container.append(gallery);
+}
+
+function addBrowserCheck(container, message) {
+  const artifact = browserArtifact(message);
+  if (!artifact) return;
+  const panel = el('section', 'browser-check');
+  const button = el('button', 'g browser-check-start', 'Проверить в браузере');
+  const status = el('div', 'browser-check-status');
+  status.setAttribute('role', 'status');
+  const report = el('div', 'browser-check-report');
+  report.hidden = status.hidden = true;
+  button.type = 'button';
+  button.onclick = async () => {
+    button.disabled = true;
+    report.hidden = true;
+    status.hidden = false;
+    status.classList.add('generation-label');
+    status.textContent = 'Проверяю в Chromium…';
+    try {
+      const result = await call('/browser-check', artifact);
+      report.replaceChildren();
+      renderBrowserReport(report, result);
+      report.hidden = false;
+      status.textContent = 'Результат браузерной проверки';
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      status.classList.remove('generation-label');
+      button.disabled = false;
+    }
+  };
+  panel.append(button, status, report);
+  container.append(panel);
 }
 
 let pendingAttachment;
@@ -637,7 +757,8 @@ function drawLine(m, shownReasoning) {
   else if (m.cls === 'bot' && m.text) {
     renderReplyCode(d, m);
     addReplyDownloads(d, m);
-    d.append(copyReplyButton(m.text));
+    d.append(copyReplyButton(withoutBrowserScenario(m.text)));
+    addBrowserCheck(d, m);
   }
   if (m.reasoningText) {
     const details = shownReasoning || reasoningDetails(m.reasoningText);
@@ -668,6 +789,7 @@ function drawLine(m, shownReasoning) {
     d.append(retry);
   }
   $('#log').appendChild(d);
+  return d;
 }
 function draw() { $('#log').innerHTML = ''; logLines.forEach(line => drawLine(line)); $('#log').scrollTop = 1e9; }
 const say = (cls, text, offer, selectedModel) => {
@@ -1361,6 +1483,12 @@ async function command(line) {
     try { await Promise.all([refresh(), syncHistory()]); } catch { say('hint', 'Облачная история недоступна. Показаны чаты из этого браузера.'); }
     return say('history');
   }
+  if (c === '/test') {
+    const check = Array.from($('#log').querySelectorAll('.browser-check-start')).at(-1);
+    if (!check) return say('hint', 'Для проверки попроси модель создать один полный HTML-файл.');
+    check.click();
+    return;
+  }
   if (c === '/open') {
     const x = loadChats()[Number(arg)];
     if (!x) return say('err', 'Нет такого чата. Список: /history');
@@ -1374,7 +1502,7 @@ async function command(line) {
     return say('sys', 'Новый чат.');
   }
   if (c === '/clear') return clearChat();
-  if (c === '/help') return say('sys', '/models — модели · /model ID — выбрать · /plans — тарифы · /limits — лимиты · /code КОД — активировать план · /settings — настройки · /clear — очистить чат · /logout — выйти');
+  if (c === '/help') return say('sys', '/models — модели · /model ID — выбрать · /plans — тарифы · /limits — лимиты · /code КОД — активировать план · /test — проверить HTML · /settings — настройки · /clear — очистить чат · /logout — выйти');
   if (c === '/logout') return logout();
   say('err', 'Неизвестная команда. /help');
 }
@@ -1478,7 +1606,7 @@ function replyPreview(activity) {
 
   function update(progress) {
     const nextReasoning = progress.reasoningText?.trim() ? progress.reasoningText : '';
-    const nextReply = progress.reply?.trim() ? progress.reply : '';
+    const nextReply = progress.reply?.trim() ? withoutBrowserScenario(progress.reply) : '';
     if (!finish && reasoning === nextReasoning && reply === nextReply) return;
     reasoning = nextReasoning;
     reply = nextReply;
@@ -1521,6 +1649,7 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
   }
   const previousReply = hist.at(-1);
   const continuation = !attachment && previousReply?.role === 'assistant' && /^(продолж|допиши|continue\b)/i.test(text);
+  const checkRequested = attachment?.type !== 'image' && wantsBrowserCheck(text);
   const attachmentPhoto = attachment?.type === 'image' ? attachment.preview || attachment.content : undefined;
   if (attachment && attachment === pendingAttachment) setAttachment(undefined);
   const userLine = { cls: 'user', text: '❯ ' + text, attachmentName: attachment?.name, attachmentPhoto };
@@ -1547,7 +1676,8 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
       const excerpt = continuation && index === turns.length - 2 ? full.slice(-120000) : full.slice(0, 120000);
       return { role, content: excerpt, continuation: isContinuation };
     });
-    const { jobId, waitMs } = await call('/chat', { model: selected.id, messages, attachment: attachment ?? undefined, reasoning: level === 'auto' ? undefined : level });
+    const { jobId, waitMs } = await call('/chat', { model: selected.id, messages, attachment: attachment ?? undefined,
+      reasoning: level === 'auto' ? undefined : level, checkRequested: checkRequested || undefined });
     const query = '?id=' + encodeURIComponent(jobId);
     const deadline = Date.now() + (waitMs || 315000);
     let res;
@@ -1617,7 +1747,8 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
     hist.push({ role: 'assistant', content: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge });
     const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge };
     logLines.push(replyLine);
-    drawLine(replyLine, preview.details());
+    const replyElement = drawLine(replyLine, preview.details());
+    if (checkRequested) replyElement.querySelector('.browser-check-start')?.click();
     $('#log').scrollTop = 1e9;
     const cap = res.generationCap ? ` (${res.generationCap.toLocaleString('ru-RU')} токенов)` : '';
     if (res.limit === 'tokens') showLimitWarning(`Достигнут доступный остаток дневной квоты токенов${cap}. ${dailyLimitHelp}`, 'tokens');

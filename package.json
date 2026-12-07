@@ -7,6 +7,7 @@
   },
   "dependencies": {
     "@netlify/blobs": "^11.1.12",
-    "@vercel/functions": "^3.12.0"
+    "@vercel/functions": "^3.12.0",
+    "@vercel/sandbox": "5.2.0"
   }
 }
