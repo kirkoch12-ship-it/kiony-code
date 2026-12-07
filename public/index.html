@@ -122,7 +122,13 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .chat-history-count{color:#aaa;font-size:13px}
 .msg.err{color:#f87171}
 .msg.hint{color:#e0a458;font-size:13px}
-#stopLine{display:block;padding:4px 0;background:transparent;text-align:left}
+#active-work{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 12px 2px;padding:6px 0;border-top:1px solid #34373d}
+#stopLine{display:inline-flex;align-items:center;gap:7px;flex:none;min-height:37px;padding:7px 10px;background:#33251e;color:#f3b677;border:1px solid #825835;border-radius:9px;white-space:nowrap;font-size:12px}
+#stopLine:focus-visible{outline:2px solid #f3b677;outline-offset:2px}
+#stopLine:disabled{opacity:.57;cursor:default;animation:none}
+.stop-square{width:9px;height:9px;border-radius:2px;background:currentColor}
+@keyframes stop-breathe{0%,100%{opacity:.58;box-shadow:0 0 0 #d68a3900}50%{opacity:1;box-shadow:0 0 12px #d68a3938}}
+@media (prefers-reduced-motion:no-preference) and (forced-colors:none){#stopLine:not(:disabled){animation:stop-breathe 2.7s ease-in-out infinite}}
 .msg.limit-warning{display:flex;align-items:flex-start;gap:8px;padding:9px 10px;border:1px solid #84651f;border-radius:8px;background:#342a13;color:#ffe29a;font-size:13px}
 .retry-without-reasoning{display:table;margin-top:8px}
 .retry-without-reasoning:disabled{opacity:.55;cursor:default}
@@ -130,26 +136,28 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .limit-warning-content strong{display:block;margin-bottom:4px}
 .limit-warning-cta{display:block;margin-top:8px;padding:5px 9px;background:#ffe29a;color:#29200e;border:1px solid #ffe29a;border-radius:5px;font:inherit;font-weight:bold}
 .limit-warning-icon{flex:none;font-size:16px;line-height:1.2}
-.generation-status{display:flex;align-items:center;gap:8px;color:#c4cad3}
+.generation-status{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:7px;min-width:0;color:#c4cad3}
+.generation-info{min-width:0}
+.generation-main{display:flex;align-items:center;gap:7px;white-space:nowrap}
+.generation-phase{display:block;color:#a8afb9;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .generation-pixels{width:15px;height:15px;display:grid;grid-template-columns:repeat(3,3px);grid-template-rows:repeat(3,3px);gap:2px;flex:none;color:#b9c2cf}
 .generation-pixels i{background:currentColor;border-radius:1px;opacity:.35}
 .generation-pixels i:nth-child(5){opacity:.95}
 .generation-pixels i:nth-child(odd){color:#e1e5eb}
 .generation-label{color:#c6ccd5;font-weight:600}
 .generation-time{color:#a8afb9;font-variant-numeric:tabular-nums;white-space:nowrap}
-@keyframes generation-sheen{from{background-position:100% 50%}to{background-position:0% 50%}}
+@keyframes generation-sheen{0%,100%{background-position:100% 50%}55%{background-position:0% 50%}}
 @keyframes generation-pulse{0%,100%{opacity:.22;transform:scale(.78)}45%{opacity:1;transform:scale(1)}}
 @media (prefers-reduced-motion:no-preference){.generation-pixels i{animation:generation-pulse 1.55s ease-in-out infinite;animation-delay:var(--pixel-delay)}}
 .reply-files{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .reply-file-name{display:block;color:#9aa4b2;font-size:11px;overflow-wrap:anywhere}
 .browser-review-stage{margin:8px 0;line-height:1.5}
-.browser-review-stage .generation-status{margin:0}
 @supports (background-clip:text) or (-webkit-background-clip:text){
   @media (prefers-reduced-motion:no-preference) and (forced-colors:none){
     .generation-label{
-      background:linear-gradient(105deg,#aeb7c4 30%,#fff 50%,#aeb7c4 70%) 100% 50%/240% 100%;
+      background:linear-gradient(105deg,#8f9aab 22%,#bdc6d5 37%,#fff 49%,#edf1fa 54%,#8f9aab 73%) 100% 50%/255% 100%;
       -webkit-background-clip:text;background-clip:text;color:transparent;
-      animation:generation-sheen 2.4s linear infinite;
+      animation:generation-sheen 2.65s ease-in-out infinite;
     }
   }
 }
@@ -379,6 +387,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 </div>
 
 <div id="log" hidden></div>
+<div id="active-work" hidden></div>
 <div id="menu" hidden></div>
 <div id="attachment-bar" hidden><img id="attachment-preview" class="attachment-photo draft" alt="Фото во вложении" hidden><span id="attachment-name"></span><button id="remove-attachment" type="button" aria-label="Убрать вложение">×</button></div>
 <input id="attachment-input" type="file" hidden>
@@ -504,7 +513,7 @@ function renderReplyCode(container, message) {
     appendReplyProse(prose, message.text.slice(cursor, block.index));
     if (!isBrowserScenario(block, blocks)) {
       const pre = el('pre', 'reply-code');
-      pre.append(el('code', null, block[3]));
+      pre.append(el('code', null, fileDeclaration(block[3])?.content ?? block[3]));
       prose.append(pre);
     }
     cursor = block.index + block[0].length;
@@ -515,17 +524,28 @@ function renderReplyCode(container, message) {
 const namedCodeFile = /^(?:[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\/)*[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\.[a-z0-9]{1,12}$/iu;
 const fileRoles = { css: 'Стили', js: 'JavaScript', mjs: 'JavaScript', ts: 'TypeScript', svg: 'Иллюстрация', json: 'Данные', md: 'Документация' };
 
+function fileDeclaration(source) {
+  const declaration = /^\s*(html|css|js|javascript|mjs|json|svg)[ \t]+([^\s|]+)(?:[ \t]*\|[ \t]*([^\r\n]*))?[ \t]*\r?\n/i.exec(source);
+  if (!declaration || !namedCodeFile.test(declaration[2]) || declaration[2].length > 180) return;
+  const [, language, path, label] = declaration;
+  const content = source.slice(declaration[0].length);
+  if (language.toLowerCase() === 'html' && !/^\s*</.test(content)) return;
+  return { path, label, content };
+}
+
 function replyFiles(message) {
   const text = message.fileText || message.text;
   const all = replyCodeBlocks(text, message.limit || message.fileText);
   const blocks = all.filter(block => !isBrowserScenario(block, all));
   const files = blocks.map((block, index) => {
-    const [, , info, content] = block;
+    const [, , info, raw] = block;
+    const declaration = fileDeclaration(raw);
+    const content = declaration?.content ?? raw;
     const [spec, caption = ''] = info.trim().split(/\s*\|\s*/, 2);
     const [language = '', filename] = spec.split(/\s+/);
     const surroundingText = text.slice(index ? blocks[index - 1].index + blocks[index - 1][0].length : 0, block.index);
     const mentioned = Array.from(surroundingText.matchAll(/`([\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,170}\.[a-z\d]{1,16})`/giu)).at(-1)?.[1];
-    const suggested = filename?.replace(/^filename=/, '') || (language.includes('.') ? language : mentioned) || '';
+    const suggested = filename?.replace(/^filename=/, '') || (language.includes('.') ? language : declaration?.path || mentioned) || '';
     const originalName = (blocks.length === 1 && message.editName) || suggested;
     const explicit = originalName.length <= 180 && namedCodeFile.test(originalName) ? originalName : '';
     const extension = explicit.split('.').at(-1).toLowerCase()
@@ -535,7 +555,7 @@ function replyFiles(message) {
     const slug = title?.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 80);
     const path = explicit || (slug ? slug + '.html' : `code-${index + 1}.${extension || 'txt'}`);
     const role = html ? (/requestAnimationFrame|WebGL|THREE\.|платформер|\bgame\b/i.test(content) ? 'Игра' : 'Страница') : fileRoles[extension] || 'Файл';
-    const label = caption.trim().slice(0, 72) || (title ? `${role} · ${title.slice(0, 58)}` : role);
+    const label = (caption.trim() || declaration?.label)?.slice(0, 72) || (title ? `${role} · ${title.slice(0, 58)}` : role);
     return { block, path, extension, label, html, named: Boolean(explicit), content };
   });
   const page = files.find(file => file.html && !file.block.partial && pageDocument(file.content));
@@ -626,13 +646,15 @@ function browserArtifact(message) {
   const complete = replyFiles(message).filter(file => !file.block.partial);
   const index = complete.find(file => /(?:^|\/)index\.html?$/i.test(file.path));
   const file = index || complete.find(file => file.html && pageDocument(file.content)) || complete.find(file => file.html);
-  const plain = withoutBrowserScenario(message.text).trim();
+  const raw = withoutBrowserScenario(message.text).trim();
+  const declaration = fileDeclaration(raw);
+  const plain = declaration?.content ?? raw;
   const html = file?.content ?? (pageDocument(plain) && endsHTMLDocument(plain) ? plain : '');
   if (!html) return;
   const blocks = replyCodeBlocks(message.fileText || message.text, message.limit);
   const scenario = blocks.find(block => !block.partial && isBrowserScenario(block, blocks));
   const steps = scenario ? scenarioSteps(scenario) : [];
-  const entry = file?.path || 'index.html';
+  const entry = file?.path || declaration?.path || 'index.html';
   const seen = new Set([entry]);
   const sources = file ? [file] : [{ path: entry, content: html }];
   const assets = [];
@@ -658,6 +680,7 @@ function renderBrowserReport(container, report) {
   container.append(layout);
   if (report.errors.length || report.actions.length) {
     const details = el('details');
+    details.open = Boolean(report.errors.length || report.actions.some(action => !action.passed));
     details.append(el('summary', null, 'Действия и ошибки'));
     const list = el('ul');
     for (const action of report.actions) {
@@ -710,7 +733,7 @@ function addBrowserCheck(container, message) {
   const report = el('div', 'browser-check-report');
   report.hidden = true;
   status.hidden = !message.browserStatus;
-  status.textContent = message.browserStatus || '';
+  status.textContent = (message.browserStatus || '').replace(/Проверка Chromium/gi, 'Проверка в браузере').replace(/Chromium/gi, 'Браузер');
   button.type = 'button';
   async function check(signal) {
     if (button.disabled) return;
@@ -718,7 +741,7 @@ function addBrowserCheck(container, message) {
     report.hidden = true;
     status.hidden = false;
     status.classList.add('generation-label');
-    status.textContent = 'Проверяю в Chromium…';
+    status.textContent = 'Проверяю в браузере…';
     try {
       const result = await call('/browser-check', browserArtifact(message).project, signal);
       const log = $('#log');
@@ -745,15 +768,15 @@ function addBrowserCheck(container, message) {
   browserChecks.set(container, { check, panel, button, status, report });
 }
 
-function browserFindings({ views, errors, actions, blocked, darkFrames = [] }) {
-  return { views, errors, actions, blocked, darkFrames };
+function browserFindings({ views, errors, actions, blocked, blockedResources = [], darkFrames = [] }) {
+  return { views, errors: errors.slice(0, 4), actions, blocked, blockedResources: blockedResources.slice(0, 2), darkFrames };
 }
 
 function browserCheckSummary(report) {
   const loaded = report.views.filter(view => view.loaded && view.content).length;
   const passed = report.actions.filter(action => action.passed).length;
   const actions = report.actions.length ? ` · действия ${passed}/${report.actions.length}` : ' · проверка загрузки';
-  return `Chromium · загрузка ${loaded}/${report.views.length}${actions} · ошибок JavaScript ${report.errors.length}`;
+  return `Браузер · загрузка ${loaded}/${report.views.length}${actions} · ошибок JavaScript ${report.errors.length}`;
 }
 
 function browserProblems({ views, errors, actions, blocked, darkFrames = [] }) {
@@ -1158,7 +1181,7 @@ function renderChatHistory(container, focusedId) {
     if (chat.id === focusedId) toggle.focus({ preventScroll: true });
   });
   container.append(status);
-  if (chats.length) container.append(el('div', 'msg hint', 'Открыть: /open НОМЕР · Новый чат: /new'));
+  if (chats.length) container.append(el('div', 'msg hint', 'Нажми на нужный чат или введи /open НОМЕР · Новый чат — /new'));
 }
 
 function removeChat(id, revision) {
@@ -1729,8 +1752,8 @@ function showLimitErrorHelp(message) {
   else if (/^(Дневной лимит приостановлен|Провайдер превысил выделенный лимит)/.test(message)) showLimitWarning('Расход провайдера вышел за выделенный лимит. Дождись обновления дневных лимитов.');
 }
 
-function generationStatus(label = 'Работает') {
-  const line = el('div', 'msg generation-status');
+function generationStatus() {
+  const line = el('div', 'generation-status');
   line.setAttribute('role', 'status');
   const time = el('span', 'generation-time');
   time.setAttribute('aria-hidden', 'true');
@@ -1741,7 +1764,13 @@ function generationStatus(label = 'Работает') {
     pixel.style.setProperty('--pixel-delay', `-${delay + .1}s`);
     pixels.append(pixel);
   }
-  line.append(pixels, el('span', 'generation-label', label), time);
+  const info = el('div', 'generation-info');
+  const main = el('div', 'generation-main');
+  const phase = el('span', 'generation-phase');
+  phase.hidden = true;
+  main.append(el('span', 'generation-label', 'Работает'), time);
+  info.append(main, phase);
+  line.append(pixels, info);
   const start = performance.now();
   function updateTime() {
     const seconds = Math.floor((performance.now() - start) / 1000);
@@ -1751,10 +1780,13 @@ function generationStatus(label = 'Работает') {
   }
   updateTime();
   const timer = setInterval(updateTime, 250);
-  return { line, stop() { clearInterval(timer); line.remove(); } };
+  return { line,
+    setPhase(text) { phase.hidden = !text; phase.title = phase.textContent = text; },
+    stop() { clearInterval(timer); },
+  };
 }
 
-function replyPreview(activity) {
+function replyPreview() {
   const box = el('div', 'msg reply-preview');
   const details = reasoningDetails('');
   const thought = details.lastElementChild;
@@ -1763,7 +1795,7 @@ function replyPreview(activity) {
   const log = $('#log');
   box.hidden = details.hidden = answerTitle.hidden = answer.hidden = true;
   box.append(details, answerTitle, answer);
-  activity.before(box);
+  log.append(box);
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   let reasoning = '', reply = '', frame = 0, deadline, finish;
   let shownReasoning = 0, shownReply = 0;
@@ -1878,15 +1910,33 @@ async function requestChat(payload, currentRun, selected, onProgress) {
   }
 }
 
+function waitForBrowserCheck(milliseconds, signal) {
+  if (milliseconds <= 0 || signal.aborted) return;
+  return new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, milliseconds);
+    signal.addEventListener('abort', finish, { once: true });
+  });
+}
+
+function mergeReviewCharge(total, charge) {
+  if (!total) return charge;
+  return { pool: total.pool, requests: total.requests + charge.requests, tokens: total.tokens + charge.tokens,
+    reasoningTokens: (total.reasoningTokens || 0) + (charge.reasoningTokens || 0),
+    cost: Number((total.cost + charge.cost).toFixed(9)), reserved: Boolean(total.reserved || charge.reserved) };
+}
+
 async function reviewGeneratedProject({ currentRun, replyElement, replyLine, turn, text, selected }) {
   const controls = browserChecks.get(replyElement);
-  const artifact = browserArtifact(replyLine);
   const stage = el('section', 'browser-review-stage');
   controls.panel.querySelector('.browser-review-stage')?.remove();
   controls.panel.insertBefore(stage, controls.report);
   controls.button.hidden = true;
   const signal = currentRun.reviewAbort.signal;
-  let activity;
   const status = el('div', 'browser-check-status');
   status.setAttribute('role', 'status');
   stage.append(status);
@@ -1894,86 +1944,101 @@ async function reviewGeneratedProject({ currentRun, replyElement, replyLine, tur
     status.textContent = message;
     turn.browserStatus = replyLine.browserStatus = `${message}${report ? ' ' + browserCheckSummary(report) : ''}`.slice(0, 550);
   };
-  const startStage = label => {
-    activity?.stop();
-    activity = generationStatus(label);
-    stage.insertBefore(activity.line, status);
+  const showVerified = report => {
+    controls.report.replaceChildren();
+    renderBrowserReport(controls.report, report);
+    controls.status.textContent = 'Результат проверки исправленной версии';
   };
+  const startStage = label => currentRun.activity.setPhase(label);
   startStage('Проверяет проект');
-  let initial;
+  let best, bestChanged = false, previousAttempt, totalCharge, reviewer;
   try {
-    initial = await controls.check(signal);
+    best = await controls.check(signal);
     if (signal.aborted) return;
-    if (!initial) {
+    if (!best) {
       setResult('Автопроверка не завершилась. ' + controls.status.textContent);
       return;
     }
-    setResult('Проверка Chromium завершена.', initial);
-    const nextCheckAt = Date.now() + (initial.retryAfterMs || 0);
-    const before = browserProblems(initial);
-    const { passed, ...findings } = before;
-    const hasProblems = Object.values(findings).some(Boolean);
+    setResult('Проверка в браузере завершена.', best);
     const pro = st.proLimits && st.proUsage && st.proUsage.r < st.proLimits.req && st.proUsage.t < st.proLimits.tok;
     const vision = selected.vision ? selected : pro && st.models.find(model => model.pro && model.vision && model.cap);
-    if (!hasProblems && !vision) return;
-    const image = vision ? await reviewImage(initial.screenshots).catch(() => undefined) : undefined;
-    if (signal.aborted || (!hasProblems && !image)) return;
-    const reviewer = image ? vision : selected;
-    const reviewLabel = image ? 'Изучает скриншоты и результаты' : 'Разбирает результаты проверки';
-    startStage(reviewer.id === selected.id ? reviewLabel : `${reviewLabel} · ${reviewer.name}`);
-    const response = await requestChat({ model: reviewer.id, checkRequested: false, attachment: image,
-      messages: [{ role: 'user', content: 'Проверь реализацию исходной задачи: ' + text.slice(0, 650) }],
-      browserReview: { project: artifact.project, report: JSON.stringify(browserFindings(initial)) },
-    }, currentRun, reviewer);
-    if (response.charge?.requests) {
-      turn.reviewCharge = replyLine.reviewCharge = response.charge;
-      replyElement.querySelector('[data-review-charge]')?.remove();
-      replyElement.append(replyCharge(response.charge, true));
+    let nextCheckAt = Date.now() + (best.retryAfterMs || 0);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const artifact = browserArtifact(replyLine);
+      const before = browserProblems(best);
+      const { passed, ...findings } = before;
+      const metrics = Object.keys(findings);
+      const hasProblems = metrics.some(key => before[key] > 0);
+      if (!hasProblems && (bestChanged || !vision) && !previousAttempt) return;
+      const image = vision ? await reviewImage(best.screenshots).catch(() => undefined) : undefined;
+      if (signal.aborted || (!hasProblems && !image && !previousAttempt)) return;
+      reviewer ??= image ? vision : selected;
+      const report = JSON.stringify({ current: browserFindings(best), previousAttempt });
+      const reviewLabel = attempt ? 'Дорабатывает исправление' : image ? 'Изучает скриншоты и результаты' : 'Разбирает результаты проверки';
+      startStage(reviewer.id === selected.id ? reviewLabel : `${reviewLabel} · ${reviewer.name}`);
+      const response = await requestChat({ model: reviewer.id, checkRequested: false, attachment: reviewer.vision ? image : undefined,
+        messages: [{ role: 'user', content: 'Проверь реализацию исходной задачи: ' + text.slice(0, 650) }],
+        browserReview: { project: artifact.project, report: new TextEncoder().encode(report).length <= 4800
+          ? report : JSON.stringify({ current: browserFindings(best), retry: Boolean(previousAttempt) }) },
+      }, currentRun, reviewer);
+      if (response.charge?.requests) {
+        totalCharge = mergeReviewCharge(totalCharge, response.charge);
+        turn.reviewCharge = replyLine.reviewCharge = totalCharge;
+        replyElement.querySelector('[data-review-charge]')?.remove();
+        replyElement.append(replyCharge(totalCharge, true));
+      }
+      if (signal.aborted) return;
+      if (response.status !== 'done' || response.limit) throw new Error(response.error || 'Модель не завершила разбор в пределах доступной квоты.');
+      const revision = browserEdits(response.reply, replyLine, artifact);
+      if (!revision?.text) {
+        if (!attempt && (before.load || before.errors || before.actions || before.blocked)) {
+          previousAttempt = { reason: 'The first review did not return an applicable edit. Match the exact original substring.' };
+          continue;
+        }
+        if (!bestChanged) setResult(hasProblems ? 'В отчёте есть замечания. Модель не внесла правок.'
+          : 'Модель завершила визуальную проверку.' + (revision?.summary ? ' ' + revision.summary : ''), best);
+        return;
+      }
+      const updated = { ...replyLine, text: revision.text, fileText: undefined, limit: undefined };
+      const candidate = browserArtifact(updated);
+      if (!candidate) {
+        previousAttempt = { reason: 'The first edit made the HTML project incomplete.' };
+        if (attempt && !bestChanged) setResult('Правки не удалось проверить. Сохранена исходная версия.', best);
+        continue;
+      }
+      startStage(attempt ? 'Проверяет второе исправление' : 'Проверяет исправление');
+      await waitForBrowserCheck(nextCheckAt - Date.now(), signal);
+      if (signal.aborted) return;
+      const checked = await call('/browser-check', candidate.project, signal);
+      if (signal.aborted) return;
+      nextCheckAt = Date.now() + (checked.retryAfterMs || 0);
+      const after = browserProblems(checked);
+      const regression = after.passed < passed || metrics.some(key => after[key] > before[key]);
+      const improved = after.passed > passed || metrics.some(key => after[key] < before[key]);
+      if (regression || (hasProblems && !improved)) {
+        previousAttempt = { reason: 'The edit was rejected after retesting. The source below is the last retained version.',
+          errors: checked.errors.slice(0, 3), failedActions: checked.actions.filter(action => !action.passed).slice(0, 3),
+          blockedResources: checked.blockedResources?.slice(0, 2) };
+        if (attempt) setResult(bestChanged ? 'Сохранена последняя подтверждённая версия. Остались замечания.'
+          : 'Повторная проверка не подтвердила исправление. Сохранена исходная версия.', best);
+        continue;
+      }
+      previousAttempt = undefined;
+      bestChanged = true;
+      best = checked;
+      Object.assign(replyLine, updated);
+      Object.assign(turn, { content: revision.text, fileText: undefined, limit: undefined });
+      renderReplyOutput(replyElement.querySelector('.reply-output'), replyLine);
+      showVerified(best);
+      const remainingProblems = metrics.some(key => after[key] > 0);
+      setResult(`Исправление применено после повторной проверки.${remainingProblems ? ' Остались замечания.' : ''}${revision.summary ? ' ' + revision.summary : ''}`, best);
+      if (!remainingProblems) return;
     }
-    if (signal.aborted) return;
-    if (response.status !== 'done' || response.limit) throw new Error(response.error || 'Модель не завершила разбор в пределах доступной квоты.');
-    const revision = browserEdits(response.reply, replyLine, artifact);
-    if (!revision) throw new Error('Модель не вернула применимое исправление.');
-    if (!revision.text) {
-      setResult(hasProblems ? 'В отчёте есть замечания. Модель не внесла правок.'
-        : 'Модель завершила визуальную проверку.' + (revision.summary ? ' ' + revision.summary : ''), initial);
-      return;
-    }
-    const updated = { ...replyLine, text: revision.text, fileText: undefined, limit: undefined };
-    const candidate = browserArtifact(updated);
-    if (!candidate) throw new Error('После правок не удалось собрать HTML-проект.');
-    startStage('Проверяет исправление');
-    const remaining = Math.max(0, nextCheckAt - Date.now());
-    const waitUntilRetry = remaining ? new Promise(resolve => {
-      const timer = setTimeout(resolve, remaining);
-      signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
-    }) : undefined;
-    if (waitUntilRetry) await waitUntilRetry;
-    if (signal.aborted) return;
-    const checked = await call('/browser-check', candidate.project, signal);
-    if (signal.aborted) return;
-    const after = browserProblems(checked);
-    const keys = Object.keys(findings);
-    const regression = after.passed < passed || keys.some(key => after[key] > before[key]);
-    const improved = after.passed > passed || keys.some(key => after[key] < before[key]);
-    if (regression || (hasProblems && !improved)) {
-      setResult('Повторная проверка не подтвердила исправление. Сохранена исходная версия.', initial);
-      return;
-    }
-    Object.assign(replyLine, updated);
-    Object.assign(turn, { content: revision.text, fileText: undefined, limit: undefined });
-    renderReplyOutput(replyElement.querySelector('.reply-output'), replyLine);
-    const remainingProblems = keys.some(key => after[key] > 0);
-    setResult(`Исправление применено после повторной проверки.${remainingProblems ? ' Остались замечания.' : ''}${revision.summary ? ' ' + revision.summary : ''}`, checked);
-    controls.status.textContent = 'Первый запуск Chromium';
-    const results = el('div', 'browser-check-report');
-    renderBrowserReport(results, checked);
-    stage.append(results);
   } catch (error) {
-    if (!signal.aborted) setResult('Автоисправление не завершилось. ' + error.message, initial);
+    if (!signal.aborted) setResult((bestChanged ? 'Часть правок проверена и сохранена. ' : '') + 'Автоисправление не завершилось. ' + error.message, best);
   } finally {
-    activity?.stop();
-    if (signal.aborted) setResult('Автопроверка остановлена.', initial);
+    if (signal.aborted) setResult('Автопроверка остановлена.', best);
     controls.button.textContent = 'Перепроверить проект';
     controls.button.hidden = false;
   }
@@ -1986,18 +2051,16 @@ async function reviewSavedProject(replyElement, replyLine) {
   if (!selected) return say('hint', 'Выбери доступную модель для проверки проекта.');
   const requestHistory = hist;
   const text = requestHistory.slice(0, requestHistory.indexOf(turn)).findLast(item => item.role === 'user')?.content || 'Проверь проект';
-  const stopLine = generationStopButton();
-  const currentRun = { stopLine, reviewAbort: new AbortController() };
+  const currentRun = { ...beginWork(), reviewAbort: new AbortController() };
   activeRun = currentRun;
   busy = true;
-  $('#log').append(stopLine);
   try {
     await reviewGeneratedProject({ currentRun, replyElement, replyLine, turn, text, selected });
     if (hist === requestHistory) await saveChat();
   } catch (error) {
     if (hist === requestHistory) say('err', error.message);
   } finally {
-    stopLine.remove();
+    currentRun.closeWork();
     activeRun = null;
     busy = false;
     void refresh();
@@ -2006,19 +2069,26 @@ async function reviewSavedProject(replyElement, replyLine) {
 
 function stopGeneration() {
   if (!activeRun) return;
-  if (activeRun.finished) { activeRun.preview?.remove(); return; }
   activeRun.cancelRequested = true;
+  if (activeRun.finished) activeRun.preview?.remove();
   activeRun.reviewAbort?.abort();
-  activeRun.stopLine.textContent = '■ Останавливаю…';
+  activeRun.stopLine.lastElementChild.textContent = 'Останавливаю…';
   activeRun.stopLine.disabled = true;
 }
 
-function generationStopButton() {
-  const button = el('button', 'msg hint', '■ Остановить');
-  button.id = 'stopLine';
-  button.type = 'button';
-  button.onclick = stopGeneration;
-  return button;
+function beginWork() {
+  const bar = $('#active-work');
+  const activity = generationStatus();
+  const stopLine = el('button');
+  const icon = el('span', 'stop-square');
+  icon.setAttribute('aria-hidden', 'true');
+  stopLine.append(icon, el('span', null, 'Остановить'));
+  stopLine.id = 'stopLine';
+  stopLine.type = 'button';
+  stopLine.onclick = stopGeneration;
+  bar.replaceChildren(activity.line, stopLine);
+  bar.hidden = false;
+  return { activity, stopLine, closeWork() { activity.stop(); bar.hidden = true; bar.replaceChildren(); } };
 }
 
 async function run(text, { modelId = model, attachment = pendingAttachment, reasoning } = {}) {
@@ -2039,13 +2109,9 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
   drawLine(userLine);
   const requestHistory = hist;
   requestHistory.push({ role: 'user', content: text, attachmentName: attachment?.name, attachmentPhoto, continuation });
-  const activity = generationStatus();
-  $('#log').appendChild(activity.line);
+  const currentRun = { ...beginWork(), preview: replyPreview(), cancelRequested: false, finished: false };
+  const { preview } = currentRun;
   $('#log').scrollTop = 1e9;
-  const stopLine = generationStopButton();
-  $('#log').appendChild(stopLine);
-  const preview = replyPreview(activity.line);
-  const currentRun = { stopLine, preview, cancelRequested: false, finished: false };
   activeRun = currentRun;
   try {
     const level = reasoning ?? preferredReasoning(selected);
@@ -2059,8 +2125,6 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
       reasoning: level === 'auto' ? undefined : level, checkRequested: checkDisabled ? false : checkRequested || undefined },
     currentRun, selected, progress => { if (hist === requestHistory) preview.update(progress); });
     currentRun.finished = true;
-    activity.stop();
-    stopLine.remove();
     if (!res.usage) {
       currentRun.quota = undefined;
       await refresh();
@@ -2119,7 +2183,6 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
       if (complete) {
         currentRun.reviewAbort = new AbortController();
         currentRun.finished = false;
-        $('#log').append(stopLine);
         $('#log').scrollTop = 1e9;
         await reviewGeneratedProject({ currentRun, replyElement, replyLine, turn, text, selected });
         currentRun.finished = true;
@@ -2140,8 +2203,7 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
       if (/endpoint|unavailable|closed|недоступ|время ожидания/i.test(e.message)) say('hint', 'Можно выбрать другую модель: /models');
     }
   } finally {
-    activity.stop();
-    stopLine.remove();
+    currentRun.closeWork();
     preview.remove();
     activeRun = null;
     if (!await refresh()) {
