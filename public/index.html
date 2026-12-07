@@ -130,7 +130,20 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .limit-warning-content strong{display:block;margin-bottom:4px}
 .limit-warning-cta{display:block;margin-top:8px;padding:5px 9px;background:#ffe29a;color:#29200e;border:1px solid #ffe29a;border-radius:5px;font:inherit;font-weight:bold}
 .limit-warning-icon{flex:none;font-size:16px;line-height:1.2}
-.msg.think{color:#d97757}
+.generation-status{display:flex;align-items:center;gap:8px;color:#c4cad3}
+.generation-status::before{content:"";flex:none;width:9px;height:9px;border:1px solid #a8b1bf;border-radius:2px;transform:rotate(45deg);margin:0 3px}
+.generation-label{color:#c6ccd5;font-weight:600}
+.generation-time{color:#a8afb9;font-variant-numeric:tabular-nums;white-space:nowrap}
+@keyframes generation-sheen{from{background-position:100% 50%}to{background-position:0% 50%}}
+@supports (background-clip:text) or (-webkit-background-clip:text){
+  @media (prefers-reduced-motion:no-preference) and (forced-colors:none){
+    .generation-label{
+      background:linear-gradient(105deg,#aeb7c4 30%,#fff 50%,#aeb7c4 70%) 100% 50%/240% 100%;
+      -webkit-background-clip:text;background-clip:text;color:transparent;
+      animation:generation-sheen 2.4s linear infinite;
+    }
+  }
+}
 #menu{margin:0 12px;border:1px solid #3a3a3a;border-radius:8px;background:#202020;flex-shrink:0;max-height:min(380px,55dvh);overflow-y:auto;overscroll-behavior:contain}
 #menu div{padding:7px 10px;cursor:pointer;display:flex;gap:14px}
 #menu div:hover{background:#2c2c2c}
@@ -200,10 +213,18 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 #h6,.msg.quota-pro,.plan-quota.quota-pro,.model-group h4.quota-pro,.reply-charge.quota-pro,.model-quota.quota-pro{color:#f3c986}
 #h3,.msg.quota-other,.plan-quota.quota-other,.model-group h4.quota-other,.model-quota.quota-other{color:#adc9f9}
 .hintp{color:#8a8a8a;font-size:13px;margin-top:10px}
-.reply-reasoning{margin:0 0 10px;padding:8px 10px;border:1px solid #56446b;border-radius:8px;background:#262031;color:#dfc9f5;font: .94em/1.55 system-ui,sans-serif}
-.reply-reasoning summary{cursor:pointer;font-weight:600}
-.reply-reasoning div{margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere}
-.reply-preview[hidden],.reply-preview-text[hidden]{display:none}
+.reply-reasoning{margin:0 0 8px;padding-inline-start:10px;border-inline-start:2px solid #505862;color:#c9ced6}
+.reply-reasoning[data-active]{border-color:#b2bccb}
+.reply-reasoning summary,.reply-stage-title{display:flex;align-items:center;gap:8px;min-height:30px;font-size:.94em;font-weight:600;color:#c5cbd5}
+.reply-reasoning summary{cursor:pointer;width:fit-content;list-style:none}
+.reply-reasoning summary::-webkit-details-marker{display:none}
+.reply-reasoning summary::after{content:"";width:6px;height:6px;border-inline-end:1px solid;border-block-end:1px solid;transform:rotate(-45deg)}
+.reply-reasoning[open] summary::after{transform:rotate(45deg)}
+.reply-reasoning summary:focus-visible{outline:1px solid #aab7cc;outline-offset:3px;border-radius:3px}
+.reply-reasoning-body{padding:8px 10px;margin:2px 0 6px;border-radius:6px;background:#23262b;color:#d5dbe5;font:.94em/1.55 system-ui,sans-serif;white-space:pre-wrap;overflow-wrap:anywhere}
+.reply-stage-title,.reply-stage-title:not([hidden]) + .reply-preview-text,.msg.bot.with-reasoning .reply-prose{padding-inline-start:10px;border-inline-start:2px solid #6d7787}
+.msg.bot.with-reasoning::before{display:none}
+.msg.bot.with-reasoning .reply-prose{display:block;padding-block-start:3px}
 .reply-preview-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .reasoning-level{font-weight:600;color:#bac2d0}
 .reasoning-none,.reasoning-off{color:#a4acba}
@@ -559,7 +580,7 @@ async function readAttachment(file) {
 
 function reasoningDetails(text) {
   const details = el('details', 'reply-reasoning');
-  details.append(el('summary', null, 'Рассуждения модели'), el('div', null, text));
+  details.append(el('summary', null, 'Рассуждения модели'), el('div', 'reply-reasoning-body', text));
   return details;
 }
 
@@ -620,7 +641,12 @@ function drawLine(m, shownReasoning) {
   }
   if (m.reasoningText) {
     const details = shownReasoning || reasoningDetails(m.reasoningText);
+    delete details.dataset.active;
     details.lastElementChild.textContent = m.reasoningText;
+    if (m.cls === 'bot' && m.text) {
+      d.classList.add('with-reasoning');
+      d.prepend(el('div', 'reply-stage-title', 'Ответ'));
+    }
     d.prepend(details);
   }
   if (/^data:image\/(png|jpeg);base64,/.test(m.attachmentPhoto || '')) {
@@ -1379,19 +1405,38 @@ function showLimitErrorHelp(message) {
   else if (/^(Дневной лимит приостановлен|Провайдер превысил выделенный лимит)/.test(message)) showLimitWarning('Расход провайдера вышел за выделенный лимит. Дождись обновления дневных лимитов.');
 }
 
-function replyPreview(waiting) {
+function generationStatus() {
+  const line = el('div', 'msg generation-status');
+  line.setAttribute('role', 'status');
+  const time = el('span', 'generation-time');
+  time.setAttribute('aria-hidden', 'true');
+  line.append(el('span', 'generation-label', 'Работает'), time);
+  const start = performance.now();
+  function updateTime() {
+    const seconds = Math.floor((performance.now() - start) / 1000);
+    const minutes = Math.floor(seconds / 60);
+    const elapsed = minutes ? `${minutes} м ${seconds % 60} с` : `${seconds} с`;
+    if (time.textContent !== elapsed) time.textContent = elapsed;
+  }
+  updateTime();
+  const timer = setInterval(updateTime, 250);
+  return { line, stop() { clearInterval(timer); line.remove(); } };
+}
+
+function replyPreview(activity) {
   const box = el('div', 'msg reply-preview');
   const details = reasoningDetails('');
   const thought = details.lastElementChild;
+  const answerTitle = el('div', 'reply-stage-title', 'Ответ');
   const answer = el('div', 'reply-preview-text');
   const log = $('#log');
-  box.hidden = details.hidden = answer.hidden = true;
-  box.append(details, answer);
-  waiting.after(box);
+  box.hidden = details.hidden = answerTitle.hidden = answer.hidden = true;
+  box.append(details, answerTitle, answer);
+  activity.before(box);
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   let reasoning = '', reply = '', frame = 0, deadline, finish;
   let shownReasoning = 0, shownReply = 0;
-  let startedAnswer = false;
+  let startedAnswer = false, reasoningShownAt;
 
   function advance(text, visible) {
     if (motion.matches) return text.length;
@@ -1403,17 +1448,25 @@ function replyPreview(waiting) {
     frame = 0;
     const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 100;
     if (reasoning) {
-      if (details.hidden && !startedAnswer) details.open = true;
+      if (details.hidden && !startedAnswer) {
+        details.open = true;
+        reasoningShownAt = performance.now();
+      }
       details.hidden = false;
+      details.toggleAttribute('data-active', !startedAnswer);
       shownReasoning = startedAnswer || immediately ? reasoning.length : advance(reasoning, shownReasoning);
       thought.textContent = reasoning.slice(0, shownReasoning);
     }
-    if (reply && shownReasoning >= reasoning.length) {
+    const showReasoningFirst = finish && reasoning && !startedAnswer && !immediately && !motion.matches
+      && performance.now() - reasoningShownAt < 200;
+    if (reply && shownReasoning >= reasoning.length && !showReasoningFirst) {
       if (!startedAnswer) {
         startedAnswer = true;
         details.open = false;
-        answer.hidden = false;
+        delete details.dataset.active;
       }
+      answerTitle.hidden = !reasoning;
+      answer.hidden = false;
       shownReply = immediately ? reply.length : advance(reply, shownReply);
       answer.textContent = reply.slice(0, shownReply);
     }
@@ -1424,12 +1477,13 @@ function replyPreview(waiting) {
   }
 
   function update(progress) {
-    const nextReasoning = progress.reasoningText || '', nextReply = progress.reply || '';
+    const nextReasoning = progress.reasoningText?.trim() ? progress.reasoningText : '';
+    const nextReply = progress.reply?.trim() ? progress.reply : '';
     if (!finish && reasoning === nextReasoning && reply === nextReply) return;
     reasoning = nextReasoning;
     reply = nextReply;
     if (!reasoning && !reply) return finish?.();
-    waiting.hidden = true;
+    if (!reply) answerTitle.hidden = answer.hidden = true;
     box.hidden = false;
     if (!frame) draw();
   }
@@ -1474,17 +1528,15 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
   drawLine(userLine);
   const requestHistory = hist;
   requestHistory.push({ role: 'user', content: text, attachmentName: attachment?.name, attachmentPhoto, continuation });
-  const t0 = Date.now();
-  const sp = el('div', 'msg think', '✻ Думаю…');
-  $('#log').appendChild(sp);
+  const activity = generationStatus();
+  $('#log').appendChild(activity.line);
   $('#log').scrollTop = 1e9;
-  const tick = setInterval(() => { sp.textContent = `✻ Думаю… ${((Date.now() - t0) / 1000).toFixed(1)} с`; }, 150);
   const stopLine = el('button', 'msg hint', '■ Остановить');
   stopLine.id = 'stopLine';
   stopLine.type = 'button';
   stopLine.onclick = stopGeneration;
   $('#log').appendChild(stopLine);
-  const preview = replyPreview(sp);
+  const preview = replyPreview(activity.line);
   const currentRun = { stopLine, preview, cancelRequested: false, finished: false };
   activeRun = currentRun;
   try {
@@ -1526,8 +1578,7 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
       if (Date.now() > deadline) throw new Error('Истекло время ожидания ответа. Выбери другую модель: /models');
     }
     currentRun.finished = true;
-    clearInterval(tick);
-    sp.remove();
+    activity.stop();
     stopLine.remove();
     if (!res.usage) {
       currentRun.quota = undefined;
@@ -1564,7 +1615,6 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
     if (preview.details() && currentRun.cancelRequested) preview.details().open = false;
     preview.remove();
     hist.push({ role: 'assistant', content: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge });
-    sp.remove();
     const replyLine = { cls: 'bot', text: res.reply, editName, limit: res.limit, fileText, reasoningText: res.reasoningText, charge: res.charge };
     logLines.push(replyLine);
     drawLine(replyLine, preview.details());
@@ -1593,8 +1643,7 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
       if (/endpoint|unavailable|closed|недоступ|время ожидания/i.test(e.message)) say('hint', 'Можно выбрать другую модель: /models');
     }
   } finally {
-    clearInterval(tick);
-    sp.remove();
+    activity.stop();
     stopLine.remove();
     preview.remove();
     activeRun = null;

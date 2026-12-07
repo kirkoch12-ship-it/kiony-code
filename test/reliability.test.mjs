@@ -1068,6 +1068,30 @@ await test('Explicit reasoning channels and split tags stay out of the visible r
     { reply: '', reasoningText: 'Ответ ещё не начался' });
 });
 
+await test('Structured reasoning and the first reply bypass live update throttling', async () => {
+  const updates = [];
+  const body = new ReadableStream({ start(controller) {
+    controller.enqueue(event({ choices: [], usage: { prompt_tokens: 8 } }));
+    controller.enqueue(event(chunk({ reasoning_details: [
+      { type: 'reasoning.encrypted', data: 'opaque' },
+      { type: 'reasoning.summary', summary: 'Разбираю задачу. ' },
+      { type: 'reasoning.text', text: 'Проверяю ход решения.' },
+    ] })));
+    controller.enqueue(event(chunk({ content: 'Готовый ответ', tool_calls: [{ function: { name: 'unexecuted' } }] })));
+    controller.enqueue(event('[DONE]'));
+    controller.close();
+  } });
+  const result = await readCompletionStream(body, progress => updates.push(progress));
+  const reasoningText = 'Разбираю задачу. Проверяю ход решения.';
+  assert.deepEqual(updates.slice(1), [{ reasoningText, reply: '' }, { reasoningText, reply: 'Готовый ответ' }]);
+  assert.deepEqual(result.choices[0].message, { content: 'Готовый ответ', reasoning_content: reasoningText });
+  assert.deepEqual(splitCompletionText({
+    reasoning_content: 'Одна запись.',
+    reasoning_details: [{ type: 'reasoning.text', text: 'Одна запись.' }],
+    content: 'Результат.',
+  }), { reply: 'Результат.', reasoningText: 'Одна запись.' });
+});
+
 await test('Model reasoning and reply are exposed before job completion, then usage is settled once', { timeout: 6000 }, async () => {
   providerMode = 'streaming';
   const providerIsRunning = new Promise(resolve => { providerStarted = resolve; });
