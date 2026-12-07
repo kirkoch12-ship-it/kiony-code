@@ -302,10 +302,10 @@ async function job(req, cancel = false) {
   if (!j || j.email !== email) return json(404, { error: 'Нет такого ответа' });
   const pool = j.pool ?? j.charge?.pool;
   const usage = pool && params.get('usage') === '1'
-    ? await dailyUsage(email, pool, { id, liveUsage: j.liveUsage }).then(totals => ({ pool, ...totals })).catch(() => undefined)
+    ? await dailyUsage(email, pool, { id: j.quotaId ?? id, liveUsage: j.liveUsage }).then(totals => ({ pool, ...totals })).catch(() => undefined)
     : undefined;
   return json(200, { status: j.status, cancelRequested: j.cancelRequested, reply: j.reply,
-    reasoningText: j.reasoningText, progress: j.cancelRequested ? undefined : j.progress,
+    reasoningText: j.reasoningText, progress: j.cancelRequested ? undefined : j.progress, continuing: j.continuing,
     charge: j.charge, error: j.error, limit: j.limit, generationCap: j.generationCap, contextReduced: j.contextReduced,
     retryWithoutReasoning: j.retryWithoutReasoning, usage });
 }

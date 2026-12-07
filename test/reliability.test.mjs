@@ -22,6 +22,7 @@ const requestyRequests = [];
 const gemmaUpstream = 'google/gemma-4-31b-it';
 let requestyRate = 0;
 let requestyCost = 0;
+let requestyCompletion;
 let requestyTrial = false;
 const kiloModels = [
   'baidu/ernie-5.5-flash-preview:free', 'particle-ai/particle-1:free',
@@ -145,6 +146,7 @@ globalThis.fetch = async (input, options = {}) => {
     assert.equal(url.pathname, '/v1/chat/completions');
     const body = JSON.parse(options.body);
     requestyRequests.push(body);
+    if (requestyCompletion) return requestyCompletion(body);
     const result = [
       { model: gemmaUpstream, choices: [{ delta: { reasoning_content: 'Проверяю картинку.' } }] },
       { model: gemmaUpstream, choices: [{ delta: { content: 'На картинке квадрат.' }, finish_reason: 'stop' }] },
@@ -693,6 +695,69 @@ await test('A tight daily quota compacts history and allows the final token for 
   const exhausted = await ask([{ role: 'user', content: short }]);
   assert.match(exhausted.error, /Дневного остатка токенов/);
   assert.equal(providerCalls, calls);
+});
+
+await test('A cut-off Gemma answer uses released tokens to finish its file within the same request', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const store = db();
+  const address = 'gemma-continuation@example.test';
+  const { current } = dailyUsageKeys(address, 'pro');
+  await store.setJSON(current, { r: 16, t: 31_516, nanos: 0, m: {}, pending: {} });
+  const token = await createSession(store, address);
+  process.env.REQUESTY_API_KEY = 'requesty-fixture';
+  const partial = '```html game.html\n<!doctype html><html><body><button>Старт</button>\n';
+  const remainder = '<main>Игра загружена</main>\n</body></html>';
+  let firstCap, followUpCap, firstTokens, secondInput;
+  let continueGeneration;
+  let childStarted;
+  const childReady = new Promise(resolve => { childStarted = resolve; });
+  const childGate = new Promise(resolve => { continueGeneration = resolve; });
+  const reply = (text, input, output, thinking, finish_reason) => Response.json({ model: gemmaUpstream,
+    usage: { prompt_tokens: input, completion_tokens: output, total_tokens: input + output, cost: 0,
+      completion_tokens_details: { reasoning_tokens: thinking } }, choices: [{ message: { content: text }, finish_reason }] });
+  requestyCompletion = async body => {
+    const context = body.messages.at(-1).content;
+    if (!firstCap) {
+      firstCap = body.max_tokens;
+      firstTokens = firstCap + 2245;
+      return reply(partial, 2245, firstCap, 644, 'length');
+    }
+    followUpCap = body.max_tokens;
+    secondInput = Buffer.byteLength(context) + 48;
+    childStarted();
+    await childGate;
+    return reply('```html\n' + remainder, 240, 180, 20, 'stop');
+  };
+
+  try {
+    const messages = [{ role: 'assistant', content: 'x'.repeat(7900) }, { role: 'user', content: 'Доделай игру' }];
+    const started = await api('chat', { token, body: { model: 'gemma-4-31b-it', messages, reasoning: 'high' } });
+    const work = background.at(-1);
+    try {
+      await Promise.race([childReady, work]);
+      assert.ok(firstCap > 3000 && firstCap < 6400);
+      assert.ok(followUpCap > 1000);
+      assert.equal(secondInput + followUpCap, 45_000 - 31_516 - firstTokens);
+      const pending = (await api('job?id=' + started.body.jobId + '&usage=1', { token })).body;
+      assert.equal(pending.continuing, true);
+      assert.equal(pending.progress.reply, partial);
+      assert.equal(pending.usage.r, 17);
+    } finally {
+      continueGeneration();
+      await work;
+    }
+    const job = (await api('job?id=' + started.body.jobId, { token })).body;
+    assert.equal(job.status, 'done');
+    assert.equal(job.reply, partial + remainder + '\n```');
+    assert.equal(job.limit, undefined);
+    assert.deepEqual(job.charge, { pool: 'pro', requests: 1, tokens: firstTokens + 420, cost: 0, reasoningTokens: 664 });
+    const { proUsage } = (await api('me', { token })).body;
+    assert.equal(proUsage.r, 17);
+    assert.equal(proUsage.t, 31_516 + firstTokens + 420);
+  } finally {
+    requestyCompletion = undefined;
+    delete process.env.REQUESTY_API_KEY;
+  }
 });
 
 await test('Weekly paid pools enforce the same daily budgets as monthly subscriptions', async () => {

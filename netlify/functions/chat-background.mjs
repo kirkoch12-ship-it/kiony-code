@@ -3,7 +3,7 @@ import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PRO_MODEL_LIMITS, REASONING_ALLOW
 import { dailyUsageKeys, reserveQuota, settleQuota } from '../../lib/quota.mjs';
 import { db } from '../../lib/store.mjs';
 import { sessionEmail, validToken } from '../../lib/sessions.mjs';
-import { chatRuntimeMs, claimChatJob, fetchForChatJob, finishChatJob, markChatDispatched } from '../../lib/chat-jobs.mjs';
+import { chatRuntimeMs, claimChatJob, fetchForChatJob, finishChatJob, markChatContinuation, markChatDispatched } from '../../lib/chat-jobs.mjs';
 import { limitReplyText } from '../../lib/provider-stream.mjs';
 import { anthropicBody } from '../../lib/anthropic-messages.mjs';
 import { browserCheckInput } from '../../lib/browser-check.mjs';
@@ -20,6 +20,53 @@ const REJECTION_STATUSES = new Set([401, 402, 403, 404, 413, 429]);
 const isLengthLimited = reason => reason === 'length' || reason === 'max_tokens';
 const hasAnswer = content => typeof content === 'string' && Boolean(content.trim())
   && !/^[`~]{1,2}$|^(?:`{3,}|~{3,})[\w.+-]*(?:[ \t]+[^\r\n]+)?$/.test(content.trim());
+const resumableLimits = new Set(['tokens', 'provider']);
+
+function openFence(text) {
+  let open;
+  for (const match of text.matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)\r?$/gm)) {
+    const [, marker, info] = match;
+    if (open && marker[0] === open.marker[0] && marker.length >= open.marker.length && !info.trim()) open = undefined;
+    else if (!open) open = { marker, info: info.trim() };
+  }
+  return open;
+}
+
+function appendContinuation(reply, fragment) {
+  if (!fragment || reply.startsWith(fragment)) return reply;
+  if (fragment.startsWith(reply)) return fragment;
+  if (openFence(reply)) {
+    fragment = fragment.replace(/^\s*(?:`{3,}|~{3,})(?:html|javascript|js|css|json|ts)\b[^\r\n]*\r?\n/i, '');
+    if (/^\s*<!doctype\s+html\b/i.test(fragment) && /<!doctype\s+html\b/i.test(reply)) return reply;
+  }
+  for (let length = Math.min(reply.length, fragment.length, 2048); length >= 16; length--) {
+    if (reply.endsWith(fragment.slice(0, length))) return reply + fragment.slice(length);
+  }
+  return reply + fragment;
+}
+
+function sealCompletedHTML(reply) {
+  const open = openFence(reply);
+  return open && /^html\b|\.html?$/i.test(open.info) && /<\/html\s*>\s*$/i.test(reply)
+    ? `${reply.trimEnd()}\n${open.marker}` : reply;
+}
+
+function continuationInputs(prompt, reply, selected) {
+  return [
+    { goal: 520, head: 360, tail: 2100 },
+    { goal: 300, head: 100, tail: 1024 },
+    { goal: 180, head: 0, tail: 480 },
+  ].map(({ goal, head, tail }) => {
+    const excerpt = reply.length <= head + tail ? reply
+      : `${head ? reply.slice(0, head) + '\n[…]\n' : ''}${reply.slice(-tail)}`;
+    const content = 'Продолжи оборванный ответ с места остановки. Верни только новые символы, сохрани переносы и отступы. Не повторяй начало и не открывай блок заново. Закончи файл и закрой его блок, если нужно.'
+      + `\nИсходный запрос:\n${prompt.slice(0, goal)}\nФрагмент ответа:\n${excerpt}`;
+    const bytes = Buffer.byteLength(content);
+    const tokens = bytes + 48;
+    const { input, output } = ratesFor(selected, tokens);
+    return { content, bytes, tokens, input, output };
+  });
+}
 const generationLimitLabels = {
   response: 'Достигнут лимит генерации на один запрос',
   generation: 'Исчерпан общий запас генерации на рассуждения и ответ',
@@ -205,11 +252,13 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
   if (!await claimChatJob(store, jobKey, email)) return;
   let contextReduced = false;
   const put = result => finishChatJob(store, jobKey, email, contextReduced ? { ...result, contextReduced } : result);
-  let quotaKey, pool, charge, previousReasoning, previousReply, dispatched = false;
+  let quotaKey, quotaId = jobId, pool, charge, previousReasoning, previousReply, dispatched = false;
   const settle = async usage => {
-    const settled = await settleQuota(store, quotaKey, jobId, usage);
+    const settled = await settleQuota(store, quotaKey, quotaId, usage);
     if (!settled) return null;
-    charge = { pool: pool || 'other', requests: settled.requests, tokens: settled.tokens, cost: settled.cost,
+    charge = { ...charge, pool: pool || 'other', requests: (charge?.requests ?? 0) + settled.requests,
+      tokens: (charge?.tokens ?? 0) + settled.tokens,
+      cost: (Math.round((charge?.cost ?? 0) * 1e9) + Math.round(settled.cost * 1e9)) / 1e9,
       ...(settled.reserved && { reserved: true }) };
     quotaKey = undefined;
     return settled;
@@ -321,14 +370,14 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     }
     dispatched = true;
     const endpoint = base.replace(/\/+$/, '') + (anthropic ? '/messages' : '/chat/completions');
-    const fetchCompletion = (payload, options) =>
+    const fetchCompletion = (payload, { reasoningEffort = effort, ...options } = {}) =>
       fetchForChatJob(store, jobKey, email, endpoint, {
         headers: {
           'Content-Type': 'application/json',
           ...(apiKey && (anthropic ? { 'x-api-key': apiKey } : { Authorization: `Bearer ${apiKey}` })),
           ...(anthropic && { 'anthropic-version': '2023-06-01' }),
         },
-        body: anthropic ? anthropicBody(payload, effort) : payload, anthropic,
+        body: anthropic ? anthropicBody(payload, reasoningEffort) : payload, anthropic,
         deadline, replyLimit, estimateUsage, reasoningLimit: reasoningAllowance,
         mayPublish: (response, modelId) => {
           if (checksModelIdentity) return modelId === requestedModel;
@@ -431,14 +480,19 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     if (priorUsage && firstReasoningTokens > 0 && firstReasoningTokens <= priorUsage.outputTokens) charge.reasoningTokens = firstReasoningTokens;
     else if (visibleTokens !== undefined && reasoningTokens > 0) charge.reasoningTokens = reasoningTokens;
     const replyTokens = visibleTokens ?? (usage.outputTokens <= replyLimit ? usage.outputTokens : undefined);
-    const reply = typeof content === 'string' ? limitReplyText(content, replyLimit, replyTokens) : undefined;
+    let reply = typeof content === 'string' ? limitReplyText(content, replyLimit, replyTokens) : undefined;
     const lengthLimited = isLengthLimited(choice?.finish_reason);
-    const limit = reply !== content && typeof content === 'string' ? 'reply'
+    let limit = reply !== content && typeof content === 'string' ? 'reply'
       : lengthLimited ? (priorUsage ? 'response' : reservation.limit) : undefined;
-    const generationCap = limit === 'reply' ? replyLimit : limit ? outputCap : undefined;
+    let generationCap = limit === 'reply' ? replyLimit : limit ? outputCap : undefined;
     const explanation = choice?.message?.reasoning_content ?? choice?.message?.reasoning;
-    const reasoningText = previousReasoning || (typeof explanation === 'string'
+    let reasoningText = previousReasoning || (typeof explanation === 'string'
       ? limitReplyText(explanation.trim(), reasoningAllowance, reasoningTokens) : undefined);
+    const sealed = reply && sealCompletedHTML(reply);
+    if (sealed && sealed !== reply) {
+      reply = sealed;
+      limit = generationCap = undefined;
+    }
     if (typeof reply !== 'string' || !reply.trim() || (limit && !hasAnswer(reply))) {
       const retryWithoutReasoning = limit === 'generation' && isKilo && selected.reasoningLevels?.includes('none') &&
         Boolean(reasoningText || charge.reasoningTokens);
@@ -450,7 +504,94 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
         : 'Модель не вернула текст ответа' });
       return;
     }
-    await put({ status: 'done', reply, limit, generationCap, reasoningText, charge });
+
+    // The provider may have used far fewer input tokens than were reserved. Reuse the released quota in this job.
+    let visibleSoFar = visibleTokens ?? usage.outputTokens;
+    let thinkingSoFar = charge.reasoningTokens ?? 0;
+    let confirmedUsage = !settled.reserved && usage.inputTokens !== undefined && visibleSoFar !== undefined;
+    for (let segment = 1; segment <= 2 && !browserReview && confirmedUsage && resumableLimits.has(limit)
+        && visibleSoFar < plan.maxTok && !deadline.aborted; segment++) {
+      previousReply = reply;
+      previousReasoning = reasoningText;
+      const candidates = continuationInputs(prompt, reply, selected);
+      const [full] = candidates;
+      const remainingVisible = plan.maxTok - visibleSoFar;
+      const remainingThinking = off ? 0 : Math.max(0, reasoningAllowance - thinkingSoFar);
+      const childId = `${jobId}:${segment}`;
+      let next;
+      try {
+        next = await reserveQuota(store, keys, {
+          jobId: childId, modelId: model, model: { name: selected.name, input: full.input, output: full.output },
+          plan: { ...plan, maxTok: remainingVisible }, cap, inputTokens: full.tokens,
+          reasoningAllowance: remainingThinking, providerOutputCap, shorterInputs: candidates.slice(1),
+          continuationOf: jobId, requestSpentNanos: Math.round(charge.cost * 1e9),
+        });
+      } catch (error) {
+        if (!/^(Дневного остатка токенов|Дневного бюджета|Денежного лимита на один запрос)/.test(error.message)) throw error;
+        break;
+      }
+      if (!next) break;
+      quotaKey = keys.current;
+      quotaId = childId;
+      dispatched = false;
+      const packet = candidates[next.inputIndex ?? 0];
+      const countUsage = ({ reply: delta = '', reasoningText: thoughts = '' }, reported) => {
+        const actual = reportedUsage(reported, selected, checksModelIdentity);
+        const input = Math.ceil(packet.bytes / 4) + 12;
+        const output = Math.ceil((Buffer.byteLength(delta) + Buffer.byteLength(thoughts)) / 4);
+        return { tokens: actual.tokens ?? input + output, nanos: actual.nanos ?? input * packet.input + output * packet.output,
+          estimated: actual.tokens === undefined || (actual.nanos === undefined && packet.input + packet.output > 0) };
+      };
+      if (!await markChatContinuation(store, jobKey, email, { quotaId,
+        progress: { reply, reasoningText }, liveUsage: countUsage({}) })) {
+        await settle({ rejected: true });
+        break;
+      }
+      const payload = { ...body, messages: [{ role: 'user', content: packet.content }], [outputLimitParam]: next.maxOutput };
+      if (off && !anthropic) {
+        if (isRequesty || selected.provider === 'coarena' || selected.reasoningParam === 'reasoning_effort') payload.reasoning_effort = off;
+        else payload.reasoning = off === 'off' ? { enabled: false } : { effort: 'none' };
+      }
+      let continued;
+      try {
+        continued = await fetchCompletion(payload, {
+          reasoningEffort: off || effort, replyLimit: remainingVisible, reasoningLimit: remainingThinking,
+          previousReasoning: reasoningText, mergeReply: fragment => appendContinuation(reply, fragment), estimateUsage: countUsage,
+          onDispatch: () => { dispatched = true; },
+        });
+      } catch {
+        await settle({ rejected: !dispatched });
+        break;
+      }
+      const part = continued.result;
+      const replacement = selected.provider === 'coarena' && coarenaSubstitution(continued.response, part, requestedModel);
+      const actual = reportedUsage(part?.interruption ? { cost: part.usage?.cost } : part?.usage,
+        replacement ? replacement.model : selected, checksModelIdentity);
+      const additional = await settle({ ...actual,
+        rejected: REJECTION_STATUSES.has(continued.response.status) && actual.tokens === undefined && actual.nanos === undefined });
+      if (!additional || additional.exceeded || !continued.response.ok || replacement || part?.error
+          || (checksModelIdentity && part?.model !== requestedModel)) break;
+      const choice = part?.choices?.[0];
+      const thoughts = tokenCount(part?.usage?.completion_tokens_details?.reasoning_tokens);
+      const visible = thoughts <= actual.outputTokens ? actual.outputTokens - thoughts : actual.outputTokens;
+      const fragment = choice?.message?.content || '';
+      const merged = sealCompletedHTML(appendContinuation(reply, limitReplyText(fragment, remainingVisible, visible)));
+      if (thoughts > 0 && thoughts <= actual.outputTokens) {
+        thinkingSoFar += thoughts;
+        charge.reasoningTokens = thinkingSoFar;
+      }
+      if (merged === reply) break;
+      reply = merged;
+      visibleSoFar += visible ?? remainingVisible;
+      confirmedUsage = !additional.reserved && actual.inputTokens !== undefined && visible !== undefined;
+      const length = isLengthLimited(choice?.finish_reason);
+      const completedFile = /<\/html\s*>\s*(?:`{3,}|~{3,})\s*$/i.test(reply);
+      limit = completedFile ? undefined : visible > remainingVisible ? 'reply'
+        : part?.interruption ? 'interrupted' : length ? next.limit : undefined;
+      generationCap = limit === 'reply' ? plan.maxTok : limit && limit !== 'interrupted' ? next.maxOutput : undefined;
+    }
+    await put({ status: 'done', reply, limit, generationCap, reasoningText, charge,
+      ...(limit === 'interrupted' && { error: 'Соединение прервалось во время продолжения. Ответ сохранён.' }) });
   } catch (error) {
     if (quotaKey) {
       try {

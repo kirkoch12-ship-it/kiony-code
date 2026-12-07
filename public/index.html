@@ -123,12 +123,13 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .msg.err{color:#f87171}
 .msg.hint{color:#e0a458;font-size:13px}
 #active-work{flex:none;display:flex;align-items:center;justify-content:space-between;gap:9px;margin:7px 12px 0;padding:6px 7px 6px 11px;min-height:54px;border:1px solid #3a3e48;border-radius:12px;background:linear-gradient(112deg,#272a31,#202126);box-shadow:inset 0 1px 0 #ffffff08}
-#stopLine{display:inline-flex;align-items:center;gap:7px;flex:none;min-height:40px;padding:4px 10px 4px 5px;background:linear-gradient(145deg,#493125,#34231e);color:#ffe0c2;border:1px solid #7e5240;border-radius:9px;white-space:nowrap;font-size:12px;font-weight:700}
+#stopLine{position:relative;display:inline-flex;align-items:center;gap:5px;flex:none;min-height:32px;padding:3px 8px 3px 4px;background:linear-gradient(145deg,#493125,#34231e);color:#ffe0c2;border:1px solid #7e5240;border-radius:8px;white-space:nowrap;font-size:11px;font-weight:700}
+#stopLine::after{content:"";position:absolute;inset:-6px 0}
 #stopLine:hover:not(:disabled){border-color:#da916d;background:linear-gradient(145deg,#583a2b,#3e2921)}
 #stopLine:focus-visible{outline:2px solid #ffbc96;outline-offset:2px}
 #stopLine:disabled{opacity:.6;cursor:default;animation:none}
-.stop-square{display:grid;place-items:center;width:25px;height:25px;border-radius:6px;background:#ecaa86;color:#3a241d;box-shadow:inset 0 1px 0 #ffe0c29e}
-.stop-square::before{content:"";width:8px;height:8px;border-radius:2px;background:currentColor}
+.stop-square{display:grid;place-items:center;width:19px;height:19px;border-radius:5px;background:#ecaa86;color:#3a241d;box-shadow:inset 0 1px 0 #ffe0c29e}
+.stop-square::before{content:"";width:7px;height:7px;border-radius:2px;background:currentColor}
 @keyframes stop-breathe{0%,100%{opacity:.8;box-shadow:0 0 0 #e5a78400}50%{opacity:1;box-shadow:0 0 13px #e5a78445}}
 @media (prefers-reduced-motion:no-preference) and (forced-colors:none){#stopLine:not(:disabled){animation:stop-breathe 2.7s ease-in-out infinite}}
 .msg.limit-warning{display:flex;align-items:flex-start;gap:8px;padding:9px 10px;border:1px solid #84651f;border-radius:8px;background:#342a13;color:#ffe29a;font-size:13px}
@@ -1901,6 +1902,7 @@ async function requestChat(payload, currentRun, selected, onProgress) {
         renderQuotaCounters();
       }
       if (res.status !== 'pending') break;
+      if (res.continuing && !currentRun.cancelRequested) currentRun.activity.setPhase('Дописывает ответ');
       if (res.progress && !currentRun.cancelRequested && onProgress) onProgress(res.progress);
       if (Date.now() > deadline) throw new Error('Истекло время ожидания ответа. Выбери другую модель: /models');
     }
@@ -2133,7 +2135,7 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
     }
     if (hist !== requestHistory) return;
     if (res.contextReduced && res.status !== 'cancelled') say('hint', 'Часть истории сокращена, чтобы уместить запрос и ответ в дневную квоту.');
-    if (res.status === 'cancelled') {
+    if (res.status === 'cancelled' && !res.reply) {
       requestHistory.pop();
       if (res.charge) {
         const line = { cls: 'sys', text: 'Генерация остановлена.', charge: res.charge };
@@ -2169,7 +2171,7 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
     const replyElement = drawLine(replyLine, preview.details());
     $('#log').scrollTop = 1e9;
     const cap = res.generationCap ? ` (${res.generationCap.toLocaleString('ru-RU')} токенов)` : '';
-    if (res.limit === 'tokens') showLimitWarning(`Достигнут доступный остаток дневной квоты токенов${cap}. ${dailyLimitHelp}`, 'tokens');
+    if (res.limit === 'tokens') showLimitWarning(`Ответ сохранён до места остановки. Предел вывода на последнем шаге${cap}. Остаток квоты виден в /limits.`);
     if (res.limit === 'budget') showLimitWarning('Длина ответа ограничена остатком дневного бюджета. Остаток виден в /limits. Можно продолжить с моделью из Free или Pro.');
     if (res.limit === 'request-budget') showLimitWarning('Достигнут денежный лимит на один запрос. Можно попросить продолжить в пределах оставшегося бюджета.');
     if (res.limit === 'response') showLimitWarning(`Достигнут лимит генерации на один запрос${cap}. Попроси продолжить с места остановки.`, 'response');
