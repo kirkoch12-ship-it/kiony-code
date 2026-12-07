@@ -122,14 +122,13 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .chat-history-count{color:#aaa;font-size:13px}
 .msg.err{color:#f87171}
 .msg.hint{color:#e0a458;font-size:13px}
-#active-work{flex:none;display:flex;align-items:center;justify-content:space-between;gap:9px;margin:7px 12px 0;padding:6px 7px 6px 11px;min-height:54px;border:1px solid #3a3e48;border-radius:12px;background:linear-gradient(112deg,#272a31,#202126);box-shadow:inset 0 1px 0 #ffffff08}
-#stopLine{position:relative;display:inline-flex;align-items:center;gap:5px;flex:none;min-height:32px;padding:3px 8px 3px 4px;background:linear-gradient(145deg,#493125,#34231e);color:#ffe0c2;border:1px solid #7e5240;border-radius:8px;white-space:nowrap;font-size:11px;font-weight:700}
-#stopLine::after{content:"";position:absolute;inset:-6px 0}
+#active-work{--work-icon-size:15px;flex:none;display:flex;align-items:center;justify-content:space-between;gap:9px;margin:7px 12px 0;padding:6px 7px 6px 11px;min-height:54px;border:1px solid #3a3e48;border-radius:12px;background:linear-gradient(112deg,#272a31,#202126);box-shadow:inset 0 1px 0 #ffffff08}
+#stopLine{position:relative;display:inline-flex;align-items:center;gap:6px;flex:none;min-height:24px;padding:2px 6px;background:#342820;color:#ffe0c2;border:1px solid #6b4b3c;border-radius:5px;white-space:nowrap;font:inherit;font-weight:600;line-height:1.15}
+#stopLine::after{content:"";position:absolute;inset:-10px 0}
 #stopLine:hover:not(:disabled){border-color:#da916d;background:linear-gradient(145deg,#583a2b,#3e2921)}
 #stopLine:focus-visible{outline:2px solid #ffbc96;outline-offset:2px}
 #stopLine:disabled{opacity:.6;cursor:default;animation:none}
-.stop-square{display:grid;place-items:center;width:19px;height:19px;border-radius:5px;background:#ecaa86;color:#3a241d;box-shadow:inset 0 1px 0 #ffe0c29e}
-.stop-square::before{content:"";width:7px;height:7px;border-radius:2px;background:currentColor}
+.stop-square{width:var(--work-icon-size);height:var(--work-icon-size);border-radius:3px;background:#ecaa86}
 @keyframes stop-breathe{0%,100%{opacity:.8;box-shadow:0 0 0 #e5a78400}50%{opacity:1;box-shadow:0 0 13px #e5a78445}}
 @media (prefers-reduced-motion:no-preference) and (forced-colors:none){#stopLine:not(:disabled){animation:stop-breathe 2.7s ease-in-out infinite}}
 .msg.limit-warning{display:flex;align-items:flex-start;gap:8px;padding:9px 10px;border:1px solid #84651f;border-radius:8px;background:#342a13;color:#ffe29a;font-size:13px}
@@ -143,7 +142,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .generation-info{min-width:0}
 .generation-main{display:flex;align-items:center;gap:7px;white-space:nowrap}
 .generation-phase{display:block;color:#a8afb9;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.generation-pixels{width:15px;height:15px;display:grid;grid-template-columns:repeat(3,3px);grid-template-rows:repeat(3,3px);gap:2px;flex:none;color:#b9c2cf}
+.generation-pixels{width:var(--work-icon-size);height:var(--work-icon-size);display:grid;grid-template-columns:repeat(3,3px);grid-template-rows:repeat(3,3px);gap:2px;flex:none;color:#b9c2cf}
 .generation-pixels i{background:currentColor;border-radius:1px;opacity:.35}
 .generation-pixels i:nth-child(5){opacity:.95}
 .generation-pixels i:nth-child(odd){color:#e1e5eb}
@@ -1742,6 +1741,58 @@ function showLimitWarning(text, limit) {
   say('limit-warning', text, planOffers[limit]);
 }
 
+function limitBalance(pool, money) {
+  const [, usageKey, limitsKey] = quotaFields[pool];
+  const usage = st[usageKey];
+  const limits = st[limitsKey];
+  if (!usage || !limits) return '';
+  const estimate = usage.estimated ? ' примерно' : '';
+  const name = modelGroupNames[pool];
+  if (money && limits.bud !== undefined) {
+    const left = Math.max(0, Math.round(limits.bud * 1e9) - Math.round(usage.c * 1e9)) / 1e9;
+    return `В ${name} осталось${estimate} $${formatCost(left)} из $${limits.bud} дневного бюджета.`;
+  }
+  const left = Math.max(0, limits.tok - usage.t);
+  return `В ${name} осталось${estimate} ${left.toLocaleString('ru-RU')} из ${limits.tok.toLocaleString('ru-RU')} токенов на сегодня.`;
+}
+
+function showGenerationLimit(result, selected, { partialFile = false, balanceKnown = false } = {}) {
+  const limits = {
+    tokens: 'На генерацию выделили столько токенов, сколько позволял дневной остаток на момент запуска.',
+    budget: 'Длину генерации ограничил остаток дневного денежного бюджета.',
+    'request-budget': 'Достигнут денежный предел одного запроса.',
+    response: 'Достигнут предел длины одного ответа.',
+    reply: 'Достигнут предел длины видимого текста одного ответа.',
+    generation: 'Достигнут общий предел одного запроса на рассуждения и ответ.',
+    provider: 'Достигнут предел длины генерации за один вызов модели.',
+  };
+  if (!Object.hasOwn(limits, result.quotaReason || result.limit)) return false;
+  const continuation = {
+    'context-tokens': 'Остатка токенов не хватило, чтобы передать модели часть уже написанного текста и дописать ответ.',
+    'context-budget': 'Остатка дневного бюджета не хватило на контекст и продолжение.',
+    'context-request-budget': 'Остатка бюджета этого запроса не хватило на контекст и продолжение.',
+    'quota-unavailable': 'Квота для автоматического продолжения стала недоступна.',
+    'usage-unknown': 'Модель не передала точный расход для расчёта продолжения.',
+    'provider-usage': 'Модель сообщила расход выше выделенной квоты.',
+    'no-progress': 'Модель не добавила новый текст при продолжении.',
+    attempts: 'Автоматическое продолжение закончилось после двух дополнительных шагов.',
+    time: 'Время на автоматическое продолжение закончилось.',
+    provider: 'Сервис модели не завершил автоматическое продолжение.',
+    reply: limits.reply,
+  };
+  const preflight = { tokens: 'Остатка токенов не хватило на текущее сообщение и начало ответа.',
+    budget: 'Остатка дневного бюджета не хватило на сообщение и ответ.',
+    'request-budget': 'Сообщение и ответ не поместились в денежный предел одного запроса.' };
+  const introduction = result.reply ? (partialFile ? 'Файл сохранён не полностью.' : 'Ответ сохранён до места остановки.')
+    : result.quotaReason ? 'Запрос не отправлен.' : 'Модель остановилась до начала ответа.';
+  const why = preflight[result.quotaReason] || continuation[result.continuationStop] || limits[result.limit];
+  const pool = result.charge?.pool ?? (selected.free ? 'free' : selected.plus ? 'plus' : selected.pro ? 'pro' : 'other');
+  const money = [result.quotaReason, result.limit, result.continuationStop].some(value => value?.includes('budget'));
+  const balance = balanceKnown ? limitBalance(pool, money) : '';
+  showLimitWarning([introduction, why, balance].filter(Boolean).join(' '));
+  return true;
+}
+
 function showLimitErrorHelp(message) {
   if (/^(Дневного бюджета|Достигнут предел генерации по остатку дневного бюджета)/.test(message)) {
     showLimitWarning('Остаток бюджета виден в /limits. Попробуй сократить запрос или выбрать модель из Free или Pro.');
@@ -2129,9 +2180,10 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
       reasoning: level === 'auto' ? undefined : level, checkRequested: checkDisabled ? false : checkRequested || undefined },
     currentRun, selected, progress => { if (hist === requestHistory) preview.update(progress); });
     currentRun.finished = true;
-    if (!res.usage) {
+    let balanceKnown = Boolean(res.usage);
+    if (!balanceKnown) {
       currentRun.quota = undefined;
-      await refresh();
+      balanceKnown = await refresh();
     }
     if (hist !== requestHistory) return;
     if (res.contextReduced && res.status !== 'cancelled') say('hint', 'Часть истории сокращена, чтобы уместить запрос и ответ в дневную квоту.');
@@ -2153,6 +2205,15 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
         logLines.push(line);
         drawLine(line, preview.details());
       }
+      if (showGenerationLimit(res, selected, { balanceKnown })) {
+        requestHistory.pop();
+        if (res.retryWithoutReasoning) {
+          const line = { cls: 'sys', text: '', retry: { text, modelId: selected.id, attachment: attachment ?? null } };
+          logLines.push(line);
+          drawLine(line);
+        }
+        return;
+      }
       throw Object.assign(new Error(res.error), {
         retry: res.retryWithoutReasoning ? { text, modelId: selected.id, attachment: attachment ?? null } : undefined,
       });
@@ -2170,14 +2231,7 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
     logLines.push(replyLine);
     const replyElement = drawLine(replyLine, preview.details());
     $('#log').scrollTop = 1e9;
-    const cap = res.generationCap ? ` (${res.generationCap.toLocaleString('ru-RU')} токенов)` : '';
-    if (res.limit === 'tokens') showLimitWarning(`Ответ сохранён до места остановки. Предел вывода на последнем шаге${cap}. Остаток квоты виден в /limits.`);
-    if (res.limit === 'budget') showLimitWarning('Длина ответа ограничена остатком дневного бюджета. Остаток виден в /limits. Можно продолжить с моделью из Free или Pro.');
-    if (res.limit === 'request-budget') showLimitWarning('Достигнут денежный лимит на один запрос. Можно попросить продолжить в пределах оставшегося бюджета.');
-    if (res.limit === 'response') showLimitWarning(`Достигнут лимит генерации на один запрос${cap}. Попроси продолжить с места остановки.`, 'response');
-    if (res.limit === 'reply') showLimitWarning(`Достигнут предел текста ответа (≈${res.generationCap.toLocaleString('ru-RU')} токенов). Попроси продолжить с места остановки.`, 'response');
-    if (res.limit === 'generation') showLimitWarning(`Исчерпан общий запас генерации на рассуждения и ответ${cap}. Попроси продолжить с места остановки.`, 'response');
-    if (res.limit === 'provider') showLimitWarning(`Достигнут предел генерации у провайдера${cap}. Попроси продолжить с места остановки.`);
+    if (res.limit) showGenerationLimit(res, selected, { balanceKnown, partialFile: replyFiles(replyLine).some(file => file.block.partial) });
     if (res.limit === 'interrupted') {
       say('err', res.error);
       say('hint', 'Полученная часть ответа сохранена. Можно попросить продолжить с места остановки.');

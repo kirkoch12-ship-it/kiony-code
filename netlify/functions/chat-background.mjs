@@ -509,6 +509,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     let visibleSoFar = visibleTokens ?? usage.outputTokens;
     let thinkingSoFar = charge.reasoningTokens ?? 0;
     let confirmedUsage = !settled.reserved && usage.inputTokens !== undefined && visibleSoFar !== undefined;
+    let continuationStop;
     for (let segment = 1; segment <= 2 && !browserReview && confirmedUsage && resumableLimits.has(limit)
         && visibleSoFar < plan.maxTok && !deadline.aborted; segment++) {
       previousReply = reply;
@@ -527,10 +528,11 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
           continuationOf: jobId, requestSpentNanos: Math.round(charge.cost * 1e9),
         });
       } catch (error) {
-        if (!/^(Дневного остатка токенов|Дневного бюджета|Денежного лимита на один запрос)/.test(error.message)) throw error;
+        if (!error.quotaReason) throw error;
+        continuationStop = 'context-' + error.quotaReason;
         break;
       }
-      if (!next) break;
+      if (!next) { continuationStop = 'quota-unavailable'; break; }
       quotaKey = keys.current;
       quotaId = childId;
       dispatched = false;
@@ -561,6 +563,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
         });
       } catch {
         await settle({ rejected: !dispatched });
+        continuationStop = deadline.aborted ? 'time' : 'provider';
         break;
       }
       const part = continued.result;
@@ -570,7 +573,10 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       const additional = await settle({ ...actual,
         rejected: REJECTION_STATUSES.has(continued.response.status) && actual.tokens === undefined && actual.nanos === undefined });
       if (!additional || additional.exceeded || !continued.response.ok || replacement || part?.error
-          || (checksModelIdentity && part?.model !== requestedModel)) break;
+          || (checksModelIdentity && part?.model !== requestedModel)) {
+        continuationStop = additional?.exceeded ? 'provider-usage' : 'provider';
+        break;
+      }
       const choice = part?.choices?.[0];
       const thoughts = tokenCount(part?.usage?.completion_tokens_details?.reasoning_tokens);
       const visible = thoughts <= actual.outputTokens ? actual.outputTokens - thoughts : actual.outputTokens;
@@ -580,17 +586,22 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
         thinkingSoFar += thoughts;
         charge.reasoningTokens = thinkingSoFar;
       }
-      if (merged === reply) break;
+      if (merged === reply) { continuationStop = 'no-progress'; break; }
       reply = merged;
       visibleSoFar += visible ?? remainingVisible;
       confirmedUsage = !additional.reserved && actual.inputTokens !== undefined && visible !== undefined;
       const length = isLengthLimited(choice?.finish_reason);
       const completedFile = /<\/html\s*>\s*(?:`{3,}|~{3,})\s*$/i.test(reply);
-      limit = completedFile ? undefined : visible > remainingVisible ? 'reply'
+      limit = completedFile ? undefined : (visible > remainingVisible || (length && visibleSoFar >= plan.maxTok)) ? 'reply'
         : part?.interruption ? 'interrupted' : length ? next.limit : undefined;
       generationCap = limit === 'reply' ? plan.maxTok : limit && limit !== 'interrupted' ? next.maxOutput : undefined;
     }
+    if (!browserReview && resumableLimits.has(limit) && !continuationStop) {
+      continuationStop = !confirmedUsage ? 'usage-unknown' : deadline.aborted ? 'time'
+        : visibleSoFar >= plan.maxTok ? 'reply' : 'attempts';
+    }
     await put({ status: 'done', reply, limit, generationCap, reasoningText, charge,
+      ...(continuationStop && { continuationStop }),
       ...(limit === 'interrupted' && { error: 'Соединение прервалось во время продолжения. Ответ сохранён.' }) });
   } catch (error) {
     if (quotaKey) {
@@ -603,7 +614,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const message = deadline.aborted ? 'Сервер достиг предела времени обработки.'
       : error.name === 'TimeoutError' || error.name === 'ReasoningPhaseTimeout' ? 'Провайдер прервал ожидание ответа.'
       : error.name === 'TypeError' && dispatched ? 'Связь с провайдером прервалась.' : error.message;
-    await put({ status: 'error', error: message, charge, reasoningText: previousReasoning || undefined,
+    await put({ status: 'error', error: message, charge, pool, quotaReason: error.quotaReason, reasoningText: previousReasoning || undefined,
       reply: previousReply, limit: previousReply ? 'interrupted' : undefined });
   }
 }

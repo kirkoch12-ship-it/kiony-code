@@ -686,6 +686,7 @@ await test('A tight daily quota compacts history and allows the final token for 
     assert.equal(providerPayload.max_tokens, 1);
     assert.equal(last.reply, 'Да');
     assert.equal(last.limit, 'tokens');
+    assert.equal(last.continuationStop, 'context-tokens');
   } finally {
     gatewayCompletion = undefined;
   }
@@ -694,6 +695,7 @@ await test('A tight daily quota compacts history and allows the final token for 
   const calls = providerCalls;
   const exhausted = await ask([{ role: 'user', content: short }]);
   assert.match(exhausted.error, /Дневного остатка токенов/);
+  assert.equal(exhausted.quotaReason, 'tokens');
   assert.equal(providerCalls, calls);
 });
 
