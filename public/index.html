@@ -3,7 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
-<title>Kiony Code</title>
+<title>Kiony Code — ИИ-чат для программирования</title>
+<meta name="description" content="Kiony Code помогает писать и отлаживать код, создавать HTML-сайты и игры. Выбирай ИИ-модель и проверяй готовые проекты в браузере со скриншотами.">
+<link rel="canonical" href="https://kiony-code-pi.vercel.app/">
 <meta name="google-site-verification" content="e46FWe0AAHsefjO9v1wNXm83zj5wmdSSpWIV_VNdL6g" />
 <script>
   window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
@@ -15,7 +17,10 @@
 html,body{height:100%;margin:0}
 body{background:#1b1b1b;color:#d8d8d8;font:14px/1.55 ui-monospace,Menlo,Consolas,"Courier New",monospace;display:flex;flex-direction:column;height:100dvh;padding-bottom:env(safe-area-inset-bottom, 0px)}
 #auth{margin:auto;max-height:100%;overflow-y:auto;width:100%;max-width:340px;padding:0 16px;display:flex;flex-direction:column;gap:9px}
-#auth .t{color:#d97757;font-weight:700}
+#auth .t{margin:0;color:#d97757;font-size:21px;line-height:1.2}
+.auth-intro{display:grid;gap:7px;margin:0 0 8px}
+.auth-intro strong{font-size:15px;color:#e4e4e4}
+.auth-intro p{margin:0;color:#aaa;font-size:13px}
 .f{background:#141414;border:1px solid #3a3a3a;color:#fff;padding:9px 10px;border-radius:6px;font:inherit;outline:none}
 .f:focus{border-color:#d97757}
 button{background:#d8d8d8;color:#111;border:0;border-radius:6px;padding:9px;font:600 14px ui-monospace,monospace;cursor:pointer}
@@ -310,8 +315,12 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 </head>
 <body>
 
-<div id="auth">
-  <div class="t">Kiony Code</div>
+<main id="auth" aria-labelledby="auth-title">
+  <header class="auth-intro">
+    <h1 id="auth-title" class="t">Kiony Code</h1>
+    <strong>ИИ-чат для программирования</strong>
+    <p>Выбирай ИИ-модель, пиши и отлаживай код, создавай HTML-сайты и игры. Готовые проекты можно проверить в браузере и посмотреть скриншоты.</p>
+  </header>
   <button id="choose-register">Зарегистрироваться</button>
   <button id="choose-login" class="g">Войти</button>
   <button id="auth-back" class="g" hidden>‹ Назад</button>
@@ -330,7 +339,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
   </div>
   <button id="workos-verify" hidden>Подтвердить код</button>
   <div id="aerr" role="status"></div>
-</div>
+</main>
 
 <div id="head" hidden>
   <button class="mascot" type="button" aria-label="Оживить маскота Kiony Code">

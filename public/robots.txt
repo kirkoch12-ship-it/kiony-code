@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://kiony-code-pi.vercel.app/sitemap.xml
