@@ -1,4 +1,4 @@
-import { MODELS } from '../../lib/models.mjs';
+import { MODELS, nvidiaTrialEnvironment } from '../../lib/models.mjs';
 import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PRO_MODEL_LIMITS, REASONING_ALLOWANCES, PLANS, effective } from '../../lib/plans.mjs';
 import { dailyUsageKeys, reserveQuota, settleQuota } from '../../lib/quota.mjs';
 import { db } from '../../lib/store.mjs';
@@ -14,6 +14,7 @@ const PROVIDERS = {
   coarena: { base: () => process.env.COARENA_URL,       key: () => process.env.COARENA_KEY },
   kilo:    { base: () => 'https://ai-gateway.kilo.ai/api/v1', key: () => process.env.KILO_API_KEY?.trim() },
   requesty: { base: () => 'https://router.requesty.ai/v1', key: () => process.env.REQUESTY_API_KEY?.trim() },
+  nvidia:  { base: () => 'https://integrate.api.nvidia.com/v1', key: () => process.env.NVIDIA_API_KEY?.trim() },
   gateway: { base: () => 'https://ai-gateway.vercel.sh/v1', key: () => process.env.AI_GATEWAY_API_KEY },
 };
 const REJECTION_STATUSES = new Set([401, 402, 403, 404, 413, 429]);
@@ -21,6 +22,16 @@ const isLengthLimited = reason => reason === 'length' || reason === 'max_tokens'
 const hasAnswer = content => typeof content === 'string' && Boolean(content.trim())
   && !/^[`~]{1,2}$|^(?:`{3,}|~{3,})[\w.+-]*(?:[ \t]+[^\r\n]+)?$/.test(content.trim());
 const resumableLimits = new Set(['tokens', 'provider']);
+
+function applyReasoning(body, selected, effort) {
+  if (selected.reasoningParam === 'nemotron-template') {
+    body.chat_template_kwargs = { enable_thinking: effort !== 'none', ...(effort === 'medium' && { medium_effort: true }) };
+  } else if (['requesty', 'coarena'].includes(selected.provider) || selected.reasoningParam === 'reasoning_effort') {
+    body.reasoning_effort = effort;
+  } else {
+    body.reasoning = effort === 'on' || effort === 'off' ? { enabled: effort === 'on' } : { effort };
+  }
+}
 
 function openFence(text) {
   let open;
@@ -273,7 +284,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const regularPlan = freeLimits ? { ...freeLimits, bud: 0, name: PLANS[tier].name }
       : selected.plus ? { ...PLUS_MODEL_LIMITS[tier], name: PLANS[tier].name } : PLANS[tier];
     const plan = browserReview ? { ...regularPlan, maxTok: Math.min(regularPlan.maxTok, 4096) } : regularPlan;
-    const cap = selected.caps?.[tier] ?? freeLimits?.req ?? 0;
+    const cap = selected.caps?.[tier] ?? (selected.free || selected.pro || selected.plus ? regularPlan.req : 0);
     if (!cap) throw new Error(`${selected.name} недоступна на плане ${plan.name}`);
 
     const attached = prepareAttachment(attachment, selected);
@@ -281,6 +292,10 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const base = provider.base(), apiKey = provider.key();
     const isKilo = selected.provider === 'kilo';
     const isRequesty = selected.provider === 'requesty';
+    if (selected.provider === 'nvidia') {
+      if (!nvidiaTrialEnvironment()) throw new Error('Модель NVIDIA доступна в тестовом развёртывании сайта.');
+      if (!apiKey) throw new Error('Требуется подключение NVIDIA.');
+    }
     const checksModelIdentity = isKilo || isRequesty;
     if (isRequesty && !apiKey) throw new Error('Требуется подключение Requesty.');
     if (!base || (!apiKey && !isKilo)) throw new Error('Модель пока недоступна из-за настроек сайта.');
@@ -321,7 +336,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     if (messages.length > 1 || hints) packets.push(packet(messages.slice(-1), 1, ''));
     const requestedModel = selected.upstream || model;
     const providerOutputCap = checksModelIdentity || (selected.free && selected.provider === 'gateway')
-      ? await checkFreePricing(base, requestedModel, selected.provider, apiKey, attached?.type === 'image') : undefined;
+      ? await checkFreePricing(base, requestedModel, selected.provider, apiKey, attached?.type === 'image') : selected.providerOutputCap;
     const off = selected.reasoningLevels?.find(level => level === 'none' || level === 'off');
     const preferred = selected.reasoningLevels?.includes(reasoning) ? reasoning : selected.reasoningEffort;
     const effort = browserReview && off ? off : preferred;
@@ -347,11 +362,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const firstCap = reservation.followUpInput ? reservation.maxOutput - plan.maxTok : reservation.maxOutput;
     const body = { model: requestedModel, messages: prepared, [outputLimitParam]: firstCap };
     const anthropic = Boolean(effort && selected.reasoningParam === 'anthropic');
-    if (effort && !anthropic) {
-      if (isRequesty || selected.provider === 'coarena' || selected.reasoningParam === 'reasoning_effort') body.reasoning_effort = effort;
-      else if (effort === 'on' || effort === 'off') body.reasoning = { enabled: effort === 'on' };
-      else body.reasoning = { effort };
-    }
+    if (effort && !anthropic) applyReasoning(body, selected, effort);
     const estimatedInput = Math.ceil(inputBytes / 4) + prepared.length * 4 + 8 + imageTokens;
     const estimateUsage = ({ reply = '', reasoningText = '' }, providerUsage) => {
       const usage = reportedUsage(providerUsage, selected, checksModelIdentity);
@@ -378,7 +389,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
           ...(anthropic && { 'anthropic-version': '2023-06-01' }),
         },
         body: anthropic ? anthropicBody(payload, reasoningEffort) : payload, anthropic,
-        deadline, replyLimit, estimateUsage, reasoningLimit: reasoningAllowance,
+        deadline, replyLimit, estimateUsage, reasoningLimit: reasoningAllowance, includeStreamUsage: selected.streamUsage,
         mayPublish: (response, modelId) => {
           if (checksModelIdentity) return modelId === requestedModel;
           return selected.provider !== 'coarena' ||
@@ -550,10 +561,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
         break;
       }
       const payload = { ...body, messages: [{ role: 'user', content: packet.content }], [outputLimitParam]: next.maxOutput };
-      if (off && !anthropic) {
-        if (isRequesty || selected.provider === 'coarena' || selected.reasoningParam === 'reasoning_effort') payload.reasoning_effort = off;
-        else payload.reasoning = off === 'off' ? { enabled: false } : { effort: 'none' };
-      }
+      if (off && !anthropic) applyReasoning(payload, selected, off);
       let continued;
       try {
         continued = await fetchCompletion(payload, {

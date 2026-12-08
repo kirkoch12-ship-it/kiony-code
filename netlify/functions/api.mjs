@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { MODELS } from '../../lib/models.mjs';
+import { MODELS, nvidiaTrialEnvironment } from '../../lib/models.mjs';
 import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PRO_MODEL_LIMITS, REASONING_ALLOWANCES, PLANS, effective } from '../../lib/plans.mjs';
 import { reserveEmail, verifyRegistration } from '../../lib/email-verification.mjs';
 import { googleAuthConfig, verifiedGoogleAccount } from '../../lib/google-auth.mjs';
@@ -211,6 +211,7 @@ async function me(req) {
   const plus = PLUS_MODEL_LIMITS[plan];
   const proLimits = PRO_MODEL_LIMITS[plan];
   const requestyConfigured = Boolean(process.env.REQUESTY_API_KEY?.trim());
+  const nvidiaConfigured = Boolean(process.env.NVIDIA_API_KEY?.trim());
   const [usage, freeUsage, plusUsage, proUsage, browserChecks] = await Promise.all([
     dailyUsage(email),
     dailyUsage(email, true),
@@ -239,15 +240,19 @@ async function me(req) {
     plusUsage: { r: plusUsage.r, t: plusUsage.t, c: plusUsage.c, estimated: plusUsage.estimated },
     proLimits,
     proUsage: { r: proUsage.r, t: proUsage.t, estimated: proUsage.estimated },
-    models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => {
-      const needsRequesty = m.provider === 'requesty' && !requestyConfigured;
+    models: orderedModels.filter(([, m]) =>
+      (m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()) &&
+      (m.provider !== 'nvidia' || nvidiaTrialEnvironment())
+    ).map(([id, m]) => {
+      const unavailableReason = m.provider === 'requesty' && !requestyConfigured ? 'Требуется подключение Requesty'
+        : m.provider === 'nvidia' && !nvidiaConfigured ? 'Требуется подключение NVIDIA' : undefined;
       return {
         id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus), pro: Boolean(m.pro),
         outputPrice: m.output / 1000,
         reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, separateReplyLimit: true,
         vision: Boolean(m.vision),
-        cap: needsRequesty ? 0 : m.caps?.[plan] ?? (m.free ? freeLimits.req : m.pro ? proLimits.req : 0),
-        unavailableReason: needsRequesty ? 'Требуется подключение Requesty' : undefined,
+        cap: unavailableReason ? 0 : m.caps?.[plan] ?? (m.free ? freeLimits.req : m.plus ? plus.req : m.pro ? proLimits.req : 0),
+        unavailableReason,
       };
     }),
     plans: PLANS.map((x, i) => ({

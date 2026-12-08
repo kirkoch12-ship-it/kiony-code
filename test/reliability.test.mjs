@@ -19,6 +19,7 @@ const cometRequests = [];
 const modelScopeRequests = [];
 const kiloRequests = [];
 const requestyRequests = [];
+const nvidiaRequests = [];
 const gemmaUpstream = 'google/gemma-4-31b-it';
 let requestyRate = 0;
 let requestyCost = 0;
@@ -49,7 +50,7 @@ Object.assign(process.env, {
   COARENA_URL: 'https://coarena.ai/api/v1', COARENA_KEY: 'audit-coarena',
   CODE_LIST: '{"RETRY":"2:m","SHARED":"1:w","NEWER":"3:m","LEGACY":"1:w"}',
 });
-for (const name of ['FIREBASE_API_KEY', 'FIREBASE_PROJECT_ID', 'RESEND_API_KEY', 'REGISTRATION_EMAIL_FROM', 'KILO_API_KEY', 'REQUESTY_API_KEY']) delete process.env[name];
+for (const name of ['FIREBASE_API_KEY', 'FIREBASE_PROJECT_ID', 'RESEND_API_KEY', 'REGISTRATION_EMAIL_FROM', 'KILO_API_KEY', 'REQUESTY_API_KEY', 'NVIDIA_API_KEY']) delete process.env[name];
 
 globalThis[Symbol.for('@vercel/request-context')] = { get: () => ({ waitUntil: promise => background.push(promise) }) };
 globalThis.fetch = async (input, options = {}) => {
@@ -102,6 +103,19 @@ globalThis.fetch = async (input, options = {}) => {
     }
     return Response.json({ model: body.model, usage: { prompt_tokens: 350, completion_tokens: 12, total_tokens: 362 },
       choices: [{ message: { content: 'На изображении бирюзовый квадрат.' }, finish_reason: 'stop' }] });
+  }
+  if (url.hostname === 'integrate.api.nvidia.com') {
+    assert.equal(url.pathname, '/v1/chat/completions');
+    assert.equal(new Headers(options.headers).get('authorization'), 'Bearer nvidia-fixture');
+    const body = JSON.parse(options.body);
+    nvidiaRequests.push(body);
+    return new Response([
+      { model: body.model, choices: [{ delta: { reasoning_content: 'Проверка' } }] },
+      { model: body.model, choices: [{ delta: { content: 'Готово' }, finish_reason: 'stop' }] },
+      { choices: [], usage: { prompt_tokens: 21, completion_tokens: 9, total_tokens: 30 } },
+    ].map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join('') + 'data: [DONE]\n\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    });
   }
   if (url.hostname === 'api-inference.modelscope.ai' || url.hostname === 'api.cometapi.com') {
     const body = JSON.parse(options.body);
@@ -276,6 +290,61 @@ await test('The model catalog orders Free by capability and paid pools by output
   } finally {
     if (previousKey === undefined) delete process.env.MODELSCOPE_API_KEY;
     else process.env.MODELSCOPE_API_KEY = previousKey;
+  }
+});
+
+await test('NVIDIA preview models use their own payloads and the selected model quotas', async () => {
+  const expected = [
+    ['glm-5.3-flash', 'z-ai/glm-5.3-flash', 'free', false, undefined, false],
+    ['minimax-m3.1-flash', 'minimaxai/minimax-m3.1-flash', 'free', true, undefined, true],
+    ['nemotron-3.5-super-vl-120b-a12b', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'plus', true, 'low', true],
+    ['nemotron-3-ultra-550b-a55b', 'nvidia/nemotron-3-ultra-550b-a55b', 'plus', false, 'medium', false],
+    ['kimi-k3.1-pro', 'moonshotai/kimi-k3.1-pro', 'pro', true, 'low', true],
+  ];
+  const ids = new Set(expected.map(([id]) => id));
+  const getModels = async () => (await api('me', { token })).body.models.filter(model => ids.has(model.id));
+  const start = async (model, attachment) => {
+    const { body: { jobId } } = await api('chat', { token, body: {
+      model, attachment, messages: [{ role: 'user', content: 'Ответь кратко' }],
+    } });
+    assert.ok(jobId);
+    await background.at(-1);
+    return (await api('job?id=' + jobId, { token })).body;
+  };
+  const image = { type: 'image', name: 'square.png',
+    content: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKUlEQVR4nO3NMQ0AAAgDsElB6qSjgoOkSf9cmWUAAAAASUVORK5CYII=' };
+  const isolated = [...records].map(([key, record]) => ['preview:' + key, record]);
+  for (const [key, record] of isolated) records.set(key, record);
+  try {
+    assert.deepEqual(await getModels(), []);
+    process.env.VERCEL_ENV = 'preview';
+    assert.deepEqual((await getModels()).map(model => model.id), [...ids]);
+    assert.ok((await getModels()).every(model => model.cap === 0 && model.unavailableReason));
+    assert.match((await start('kimi-k3.1-pro')).error, /подключение NVIDIA/);
+    process.env.NVIDIA_API_KEY = ' nvidia-fixture ';
+    assert.ok((await getModels()).every(model => model.cap > 0));
+    for (const [id, upstream, pool, vision, effort, streamOptions] of expected) {
+      const result = await start(id, vision ? image : undefined);
+      assert.equal(result.status, 'done', id);
+      assert.equal(result.reasoningText, 'Проверка');
+      assert.deepEqual(result.charge, { pool, requests: 1, tokens: 30, cost: 0 });
+      const body = nvidiaRequests.at(-1);
+      assert.equal(body.model, upstream);
+      assert.equal(body.stream_options?.include_usage, streamOptions ? true : undefined);
+      if (id === 'nemotron-3-ultra-550b-a55b') {
+        assert.deepEqual(body.chat_template_kwargs, { enable_thinking: true, medium_effort: true });
+      } else {
+        assert.equal(body.reasoning_effort, effort);
+      }
+      if (vision) assert.equal(body.messages.at(-1).content[1].image_url.url, image.content);
+    }
+    process.env.VERCEL_ENV = 'production';
+    assert.match((await start('kimi-k3.1-pro')).error, /тестовом развёртывании/);
+    assert.equal(nvidiaRequests.length, expected.length);
+  } finally {
+    process.env.VERCEL_ENV = 'production';
+    delete process.env.NVIDIA_API_KEY;
+    for (const key of records.keys()) if (key.startsWith('preview:')) records.delete(key);
   }
 });
 

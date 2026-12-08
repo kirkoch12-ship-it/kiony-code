@@ -1310,8 +1310,8 @@ function openModels() {
         const button = el('button', 'tbtn model-option tier-' + tier, `${selected ? '● ' : ''}${m.name}`);
         if (selected) button.setAttribute('aria-current', 'true');
         if (m.free) button.append(el('span', 'model-free', 'Free'));
-        else if (!m.cap) button.append(`  —  ${m.unavailableReason || 'недоступна на плане'}`);
-        else if (!m.pro) button.append(`  —  лимит ${m.cap} в день`);
+        if (!m.cap) button.append(`  —  ${m.unavailableReason || 'недоступна на плане'}`);
+        else if (!m.free && !m.pro) button.append(`  —  лимит ${m.cap} в день`);
         if (m.vision) button.append(el('span', 'model-vision', 'Картинки'));
         if (quota !== 'free') {
           button.append(el('span', 'model-quota quota-' + quota, `Квота моделей ${name}`));
