@@ -19,6 +19,8 @@ const cometRequests = [];
 const modelScopeRequests = [];
 const kiloRequests = [];
 const requestyRequests = [];
+const kadoRequests = [];
+let kadoRateLimited = false;
 const gemmaUpstream = 'google/gemma-4-31b-it';
 let requestyRate = 0;
 let requestyCost = 0;
@@ -49,7 +51,7 @@ Object.assign(process.env, {
   COARENA_URL: 'https://coarena.ai/api/v1', COARENA_KEY: 'audit-coarena',
   CODE_LIST: '{"RETRY":"2:m","SHARED":"1:w","NEWER":"3:m","LEGACY":"1:w"}',
 });
-for (const name of ['FIREBASE_API_KEY', 'FIREBASE_PROJECT_ID', 'RESEND_API_KEY', 'REGISTRATION_EMAIL_FROM', 'KILO_API_KEY', 'REQUESTY_API_KEY']) delete process.env[name];
+for (const name of ['FIREBASE_API_KEY', 'FIREBASE_PROJECT_ID', 'RESEND_API_KEY', 'REGISTRATION_EMAIL_FROM', 'KILO_API_KEY', 'REQUESTY_API_KEY', 'KADO_API_KEY']) delete process.env[name];
 
 globalThis[Symbol.for('@vercel/request-context')] = { get: () => ({ waitUntil: promise => background.push(promise) }) };
 globalThis.fetch = async (input, options = {}) => {
@@ -102,6 +104,19 @@ globalThis.fetch = async (input, options = {}) => {
     }
     return Response.json({ model: body.model, usage: { prompt_tokens: 350, completion_tokens: 12, total_tokens: 362 },
       choices: [{ message: { content: 'На изображении бирюзовый квадрат.' }, finish_reason: 'stop' }] });
+  }
+  if (url.hostname === 'api.kado.so') {
+    assert.equal(url.pathname, '/v1/chat/completions');
+    assert.match(new Headers(options.headers).get('authorization'), /^Bearer kado_live_fixture(?:-rotated)?$/);
+    const request = JSON.parse(options.body);
+    kadoRequests.push(request);
+    if (kadoRateLimited) return Response.json({ error: { message: 'Rate limit exceeded' } }, { status: 429 });
+    return new Response([
+      { model: 'kado-overflow', choices: [{ delta: { content: 'Готово' }, finish_reason: 'stop' }] },
+      { choices: [], usage: { prompt_tokens: 21, completion_tokens: 9, total_tokens: 30 } },
+    ].map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join('') + 'data: [DONE]\n\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    });
   }
   if (url.hostname === 'api-inference.modelscope.ai' || url.hostname === 'api.cometapi.com') {
     const body = JSON.parse(options.body);
@@ -266,7 +281,7 @@ await test('The model catalog orders Free by capability and paid pools by output
   try {
     const { models } = (await api('me', { token })).body;
     assert.deepEqual(models.map(model => model.id), [
-      'nemotron-3.5-lightning-free', 'tinsel-alpha', 'flint-v1.1', 'beam-contributor',
+      'nemotron-3.5-lightning-free', 'kado-overflow', 'tinsel-alpha', 'flint-v1.1', 'kado', 'beam-contributor',
       'glm-5.2', 'gpt-6-luna', 'ergo-1-0', 'gemini-3-8-flash',
       'ernie-5.5-flash-preview', 'gemma-4-31b-it', 'particle-1',
       'mistral-nemo', 'ling-3.0-flash', 'qwen3.7-flash', 'mimo-v2.6-flash',
@@ -276,6 +291,55 @@ await test('The model catalog orders Free by capability and paid pools by output
   } finally {
     if (previousKey === undefined) delete process.env.MODELSCOPE_API_KEY;
     else process.env.MODELSCOPE_API_KEY = previousKey;
+  }
+});
+
+await test('Kado shares the Free quota and uses a stable pseudonymous ID across models and keys', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const store = db();
+  const first = 'kado-first@example.test';
+  const second = 'kado-second@example.test';
+  const session = await createSession(store, first);
+  const otherSession = await createSession(store, second);
+  const start = async (model, token = session, extra = {}) => {
+    const { status, body: { jobId } } = await api('chat', { token, body: {
+      model, messages: [{ role: 'user', content: 'Ответь кратко' }], ...extra,
+    } });
+    assert.equal(status, 200);
+    await background.at(-1);
+    return (await api('job?id=' + jobId, { token })).body;
+  };
+  const catalog = async () => (await api('me', { token: session })).body.models.filter(m => ['kado', 'kado-overflow'].includes(m.id));
+  try {
+    assert.ok((await catalog()).every(m => m.free && m.cap === 0 && !m.vision));
+    process.env.KADO_API_KEY = 'kado_live_byok_fixture';
+    assert.match((await start('kado')).error, /Kado Managed/);
+    assert.equal(kadoRequests.length, 0);
+
+    process.env.KADO_API_KEY = ' kado_live_fixture ';
+    assert.deepEqual((await catalog()).map(m => [m.id, m.cap, m.browserReview]), [['kado-overflow', 40, false], ['kado', 40, false]]);
+    assert.match((await start('kado', session, { browserReview: {} })).error, /автоисправления/);
+    const result = await start('kado', session, { safety_identifier: 'client-supplied-id' });
+    assert.equal(result.reply, 'Готово');
+    assert.deepEqual(result.charge, { pool: 'free', requests: 1, tokens: 30, cost: 0 });
+    assert.match(kadoRequests[0].safety_identifier, /^[a-f0-9-]{36}$/);
+    assert.equal(kadoRequests[0].model, 'kado');
+
+    process.env.KADO_API_KEY = 'kado_live_fixture-rotated';
+    assert.equal((await start('kado-overflow', await createSession(store, first))).status, 'done');
+    assert.equal(kadoRequests[1].model, 'kado-overflow');
+    assert.equal(kadoRequests[1].safety_identifier, kadoRequests[0].safety_identifier);
+    assert.equal((await start('kado', otherSession)).status, 'done');
+    assert.notEqual(kadoRequests[2].safety_identifier, kadoRequests[0].safety_identifier);
+
+    kadoRateLimited = true;
+    const limited = await start('kado');
+    assert.match(limited.error, /Kado ограничил запросы/);
+    assert.deepEqual(limited.charge, { pool: 'free', requests: 0, tokens: 0, cost: 0 });
+    assert.deepEqual((await api('me', { token: session })).body.freeUsage, { r: 2, t: 60 });
+  } finally {
+    delete process.env.KADO_API_KEY;
+    kadoRateLimited = false;
   }
 });
 

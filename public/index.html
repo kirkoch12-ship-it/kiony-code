@@ -1310,8 +1310,8 @@ function openModels() {
         const button = el('button', 'tbtn model-option tier-' + tier, `${selected ? '● ' : ''}${m.name}`);
         if (selected) button.setAttribute('aria-current', 'true');
         if (m.free) button.append(el('span', 'model-free', 'Free'));
-        else if (!m.cap) button.append(`  —  ${m.unavailableReason || 'недоступна на плане'}`);
-        else if (!m.pro) button.append(`  —  лимит ${m.cap} в день`);
+        if (!m.cap) button.append(`  —  ${m.unavailableReason || 'недоступна на плане'}`);
+        else if (!m.free && !m.pro) button.append(`  —  лимит ${m.cap} в день`);
         if (m.vision) button.append(el('span', 'model-vision', 'Картинки'));
         if (quota !== 'free') {
           button.append(el('span', 'model-quota quota-' + quota, `Квота моделей ${name}`));
@@ -2024,6 +2024,7 @@ async function reviewGeneratedProject({ currentRun, replyElement, replyLine, tur
       return;
     }
     setResult('Проверка в браузере завершена.', best);
+    if (selected.browserReview === false) return;
     const pro = st.proLimits && st.proUsage && st.proUsage.r < st.proLimits.req && st.proUsage.t < st.proLimits.tok;
     const vision = selected.vision ? selected : pro && st.models.find(model => model.pro && model.vision && model.cap);
     let nextCheckAt = Date.now() + (best.retryAfterMs || 0);

@@ -1,4 +1,5 @@
 import { MODELS } from '../../lib/models.mjs';
+import { kadoManagedKey, kadoUserId } from '../../lib/kado.mjs';
 import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PRO_MODEL_LIMITS, REASONING_ALLOWANCES, PLANS, effective } from '../../lib/plans.mjs';
 import { dailyUsageKeys, reserveQuota, settleQuota } from '../../lib/quota.mjs';
 import { db } from '../../lib/store.mjs';
@@ -14,6 +15,7 @@ const PROVIDERS = {
   coarena: { base: () => process.env.COARENA_URL,       key: () => process.env.COARENA_KEY },
   kilo:    { base: () => 'https://ai-gateway.kilo.ai/api/v1', key: () => process.env.KILO_API_KEY?.trim() },
   requesty: { base: () => 'https://router.requesty.ai/v1', key: () => process.env.REQUESTY_API_KEY?.trim() },
+  kado:    { base: () => 'https://api.kado.so/v1', key: kadoManagedKey },
   gateway: { base: () => 'https://ai-gateway.vercel.sh/v1', key: () => process.env.AI_GATEWAY_API_KEY },
 };
 const REJECTION_STATUSES = new Set([401, 402, 403, 404, 413, 429]);
@@ -266,6 +268,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
   try {
     const selected = typeof model === 'string' && Object.hasOwn(MODELS, model) ? MODELS[model] : undefined;
     if (!selected) throw new Error('Такой модели нет');
+    if (browserReview && selected.browserReview === false) throw new Error('Для автоисправления проекта выбери другую модель.');
     const { plan: tier } = effective(await store.get(`u:${email}`, { type: 'json' }));
     pool = selected.free ? 'free' : selected.plus ? 'plus' : selected.pro ? 'pro' : 'other';
     const keys = dailyUsageKeys(email, pool);
@@ -281,9 +284,12 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const base = provider.base(), apiKey = provider.key();
     const isKilo = selected.provider === 'kilo';
     const isRequesty = selected.provider === 'requesty';
+    const isKado = selected.provider === 'kado';
     const checksModelIdentity = isKilo || isRequesty;
     if (isRequesty && !apiKey) throw new Error('Требуется подключение Requesty.');
+    if (isKado && !apiKey) throw new Error('Требуется ключ Kado Managed.');
     if (!base || (!apiKey && !isKilo)) throw new Error('Модель пока недоступна из-за настроек сайта.');
+    const safetyIdentifier = isKado ? await kadoUserId(store, email) : undefined;
 
     let required = browserReview ? prepareBrowserReview(browserReview) : '';
     let hints = '';
@@ -321,7 +327,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     if (messages.length > 1 || hints) packets.push(packet(messages.slice(-1), 1, ''));
     const requestedModel = selected.upstream || model;
     const providerOutputCap = checksModelIdentity || (selected.free && selected.provider === 'gateway')
-      ? await checkFreePricing(base, requestedModel, selected.provider, apiKey, attached?.type === 'image') : undefined;
+      ? await checkFreePricing(base, requestedModel, selected.provider, apiKey, attached?.type === 'image') : selected.providerOutputCap;
     const off = selected.reasoningLevels?.find(level => level === 'none' || level === 'off');
     const preferred = selected.reasoningLevels?.includes(reasoning) ? reasoning : selected.reasoningEffort;
     const effort = browserReview && off ? off : preferred;
@@ -345,7 +351,8 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       current.content = [{ type: 'text', text: current.content }, { type: 'image_url', image_url: { url: attached.url } }];
     }
     const firstCap = reservation.followUpInput ? reservation.maxOutput - plan.maxTok : reservation.maxOutput;
-    const body = { model: requestedModel, messages: prepared, [outputLimitParam]: firstCap };
+    const body = { model: requestedModel, messages: prepared, [outputLimitParam]: firstCap,
+      ...(safetyIdentifier && { safety_identifier: safetyIdentifier }) };
     const anthropic = Boolean(effort && selected.reasoningParam === 'anthropic');
     if (effort && !anthropic) {
       if (isRequesty || selected.provider === 'coarena' || selected.reasoningParam === 'reasoning_effort') body.reasoning_effort = effort;
@@ -466,7 +473,9 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       if (/at capacity|overloaded/i.test(String(providerError)) || response.status === 503) {
         throw new Error('Модель сейчас перегружена. Попробуй чуть позже.');
       }
-      if (response.status === 429) throw new Error('Слишком много запросов к модели. Попробуй чуть позже.');
+      if (response.status === 429) throw new Error(isKado
+        ? 'Kado ограничил запросы. Попробуй позже или выбери другую модель через /models.'
+        : 'Слишком много запросов к модели. Попробуй чуть позже.');
       if ([401, 402, 403, 404].includes(response.status)) throw new Error('Модель сейчас недоступна. Выбери другую через /models.');
       if (response.status === 400 || response.status === 422) throw new Error('Модель отклонила запрос. Попробуй сократить сообщение или проверить вложение.');
       throw new Error('Не удалось получить ответ модели. Попробуй чуть позже.');
