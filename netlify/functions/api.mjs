@@ -312,7 +312,7 @@ async function job(req, cancel = false) {
     reasoningText: j.reasoningText, progress: j.cancelRequested ? undefined : j.progress, continuing: j.continuing,
     charge: j.charge, error: j.error, limit: j.limit, generationCap: j.generationCap, contextReduced: j.contextReduced,
     continuationStop: j.continuationStop, quotaReason: j.quotaReason,
-    retryWithoutReasoning: j.retryWithoutReasoning, usage });
+    retryWithoutReasoning: j.retryWithoutReasoning, reasoningFallback: j.reasoningFallback, usage });
 }
 
 async function code(req) {

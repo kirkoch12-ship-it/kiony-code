@@ -2202,6 +2202,7 @@ async function run(text, { modelId = model, attachment = pendingAttachment, reas
     }
     if (hist !== requestHistory) return;
     if (res.contextReduced && res.status !== 'cancelled') say('hint', 'Часть истории сокращена, чтобы уместить запрос и ответ в дневную квоту.');
+    if (res.reasoningFallback && res.status !== 'cancelled') say('hint', 'Провайдер отклонил настройку рассуждений. Запрос повторён в режиме «Авто».');
     if (res.status === 'cancelled' && !res.reply) {
       requestHistory.pop();
       if (res.charge) {

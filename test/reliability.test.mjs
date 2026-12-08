@@ -21,6 +21,7 @@ const kiloRequests = [];
 const requestyRequests = [];
 const kadoRequests = [];
 let kadoRateLimited = false;
+let kadoRejectsMax = false;
 const gemmaUpstream = 'google/gemma-4-31b-it';
 let requestyRate = 0;
 let requestyCost = 0;
@@ -111,9 +112,15 @@ globalThis.fetch = async (input, options = {}) => {
     const request = JSON.parse(options.body);
     kadoRequests.push(request);
     if (kadoRateLimited) return Response.json({ error: { message: 'Rate limit exceeded' } }, { status: 429 });
+    if (kadoRejectsMax && request.reasoning_effort === 'max') {
+      return Response.json({ error: { message: 'Unsupported value', param: 'reasoning_effort' } }, { status: 400 });
+    }
+    const thinking = request.reasoning_effort && request.reasoning_effort !== 'none';
     return new Response([
+      ...(thinking ? [{ model: 'kado-overflow', choices: [{ delta: { reasoning_content: 'Проверка' } }] }] : []),
       { model: 'kado-overflow', choices: [{ delta: { content: 'Готово' }, finish_reason: 'stop' }] },
-      { choices: [], usage: { prompt_tokens: 21, completion_tokens: 9, total_tokens: 30 } },
+      { choices: [], usage: { prompt_tokens: 21, completion_tokens: 9, total_tokens: 30,
+        ...(thinking && { completion_tokens_details: { reasoning_tokens: 4 } }) } },
     ].map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join('') + 'data: [DONE]\n\n', {
       headers: { 'content-type': 'text/event-stream' },
     });
@@ -327,6 +334,7 @@ await test('Kado shares the Free quota and uses a stable pseudonymous ID across 
     assert.match(kadoRequests[0].safety_identifier, /^[a-f0-9-]{36}$/);
     assert.equal(kadoRequests[0].model, 'kado');
     assert.equal(kadoRequests[0].max_tokens, 16384);
+    assert.equal(kadoRequests[0].reasoning_effort, undefined);
 
     process.env.KADO_API_KEY = 'kado_live_fixture-rotated';
     assert.equal((await start('kado-overflow', await createSession(store, first))).status, 'done');
@@ -340,9 +348,32 @@ await test('Kado shares the Free quota and uses a stable pseudonymous ID across 
     assert.match(limited.error, /Провайдер ограничил запросы/);
     assert.deepEqual(limited.charge, { pool: 'free', requests: 0, tokens: 0, cost: 0 });
     assert.deepEqual((await api('me', { token: session })).body.freeUsage, { r: 2, t: 60 });
+
+    kadoRateLimited = false;
+    for (const model of await catalog()) {
+      assert.deepEqual(model.reasoningLevels, ['none', 'low', 'high', 'max']);
+      for (const level of model.reasoningLevels) {
+        const job = await start(model.id, session, { reasoning: level });
+        const request = kadoRequests.at(-1);
+        assert.equal(request.model, model.id);
+        assert.equal(request.reasoning_effort, level);
+        assert.equal(request.max_tokens, level === 'none' ? 11264 : 16384);
+        assert.equal(job.reply, 'Готово');
+        assert.equal(job.reasoningText, level === 'none' ? '' : 'Проверка');
+        assert.equal(job.charge.reasoningTokens, level === 'none' ? undefined : 4);
+      }
+    }
+    kadoRejectsMax = true;
+    const retried = await start('kado', session, { reasoning: 'max' });
+    assert.equal(retried.reply, 'Готово');
+    assert.equal(retried.reasoningFallback, true);
+    assert.deepEqual(retried.charge, { pool: 'free', requests: 1, tokens: 30, cost: 0 });
+    assert.deepEqual(kadoRequests.slice(-2).map(request => request.reasoning_effort), ['max', undefined]);
+    assert.equal(kadoRequests.at(-2).safety_identifier, kadoRequests.at(-1).safety_identifier);
   } finally {
     delete process.env.KADO_API_KEY;
     kadoRateLimited = false;
+    kadoRejectsMax = false;
   }
 });
 

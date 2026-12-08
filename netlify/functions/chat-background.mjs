@@ -1,5 +1,5 @@
 import { MODELS } from '../../lib/models.mjs';
-import { kadoManagedKey, kadoUserId } from '../../lib/kado.mjs';
+import { kadoManagedKey, kadoRejectsReasoning, kadoUserId } from '../../lib/kado.mjs';
 import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PRO_MODEL_LIMITS, REASONING_ALLOWANCES, PLANS, effective } from '../../lib/plans.mjs';
 import { dailyUsageKeys, reserveQuota, settleQuota } from '../../lib/quota.mjs';
 import { db } from '../../lib/store.mjs';
@@ -253,7 +253,10 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
   const jobKey = `job:${jobId}`;
   if (!await claimChatJob(store, jobKey, email)) return;
   let contextReduced = false;
-  const put = result => finishChatJob(store, jobKey, email, contextReduced ? { ...result, contextReduced } : result);
+  let reasoningFallback = false;
+  const put = result => finishChatJob(store, jobKey, email, {
+    ...result, ...(contextReduced && { contextReduced }), ...(reasoningFallback && { reasoningFallback }),
+  });
   let quotaKey, quotaId = jobId, pool, charge, previousReasoning, previousReply, dispatched = false;
   const settle = async usage => {
     const settled = await settleQuota(store, quotaKey, quotaId, usage);
@@ -377,7 +380,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     }
     dispatched = true;
     const endpoint = base.replace(/\/+$/, '') + (anthropic ? '/messages' : '/chat/completions');
-    const fetchCompletion = (payload, { reasoningEffort = effort, ...options } = {}) =>
+    const sendCompletion = (payload, { reasoningEffort = effort, ...options } = {}) =>
       fetchForChatJob(store, jobKey, email, endpoint, {
         headers: {
           'Content-Type': 'application/json',
@@ -394,6 +397,15 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
         },
         ...options,
       });
+    async function fetchCompletion(payload, options) {
+      if (!isKado || !payload.reasoning_effort) return sendCompletion(payload, options);
+      const { reasoning_effort, ...defaultPayload } = payload;
+      if (reasoningFallback) return sendCompletion(defaultPayload, options);
+      const completion = await sendCompletion(payload, options);
+      if (!kadoRejectsReasoning(completion.response, completion.result)) return completion;
+      reasoningFallback = true;
+      return sendCompletion(defaultPayload, options);
+    }
     let { response, result } = await fetchCompletion(body, { reserveAnswerTime: Boolean(reservation.followUpInput) });
     const first = result?.choices?.[0];
     let priorUsage, firstCost, answerCost, outputCap = firstCap;
