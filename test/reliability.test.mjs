@@ -311,9 +311,11 @@ await test('Kado shares the Free quota and uses a stable pseudonymous ID across 
   };
   const catalog = async () => (await api('me', { token: session })).body.models.filter(m => ['kado', 'kado-overflow'].includes(m.id));
   try {
-    assert.ok((await catalog()).every(m => m.free && m.cap === 0 && !m.vision));
+    const disabled = await catalog();
+    assert.deepEqual(disabled.map(model => model.name), ['DeepSeek V4 Flash', 'DeepSeek V4.1 Flash 1017']);
+    assert.ok(disabled.every(m => m.free && m.cap === 0 && !m.vision && !/Kado/i.test(m.description + m.unavailableReason)));
     process.env.KADO_API_KEY = 'kado_live_byok_fixture';
-    assert.match((await start('kado')).error, /Kado Managed/);
+    assert.match((await start('kado')).error, /недоступна из-за настроек сайта/);
     assert.equal(kadoRequests.length, 0);
 
     process.env.KADO_API_KEY = ' kado_live_fixture ';
@@ -324,6 +326,7 @@ await test('Kado shares the Free quota and uses a stable pseudonymous ID across 
     assert.deepEqual(result.charge, { pool: 'free', requests: 1, tokens: 30, cost: 0 });
     assert.match(kadoRequests[0].safety_identifier, /^[a-f0-9-]{36}$/);
     assert.equal(kadoRequests[0].model, 'kado');
+    assert.equal(kadoRequests[0].max_tokens, 16384);
 
     process.env.KADO_API_KEY = 'kado_live_fixture-rotated';
     assert.equal((await start('kado-overflow', await createSession(store, first))).status, 'done');
@@ -334,7 +337,7 @@ await test('Kado shares the Free quota and uses a stable pseudonymous ID across 
 
     kadoRateLimited = true;
     const limited = await start('kado');
-    assert.match(limited.error, /Kado ограничил запросы/);
+    assert.match(limited.error, /Провайдер ограничил запросы/);
     assert.deepEqual(limited.charge, { pool: 'free', requests: 0, tokens: 0, cost: 0 });
     assert.deepEqual((await api('me', { token: session })).body.freeUsage, { r: 2, t: 60 });
   } finally {
@@ -608,7 +611,7 @@ await test('A paid two-phase answer stays within one request and accounts for bo
   }
 });
 
-await test('The allowance grows by plan across all four pools within the existing daily limits', async () => {
+await test('Free models have larger reply and reasoning allowances within the existing daily limits', async () => {
   const { createSession } = await import('../lib/sessions.mjs');
   const store = db();
   const address = 'allowance@example.test';
@@ -624,12 +627,18 @@ await test('The allowance grows by plan across all four pools within the existin
     return job;
   };
   const allowances = [12288, 16384, 18432, 20480];
+  const freeAllowances = [13312, 17408, 20480, 22528];
+  const freeReplies = [11264, 17408, 22528, 30720];
   for (const [plan, allowance] of allowances.entries()) {
     const until = Date.now() + 864e5;
     await store.setJSON(`u:${address}`, { plan, per: 'm', until });
     const { body: profile } = await api('me', { token: session });
     assert.equal(profile.reasoningAllowance, allowance);
     assert.deepEqual(profile.plans.map(p => p.reasoningAllowance), allowances);
+    assert.equal(profile.freeLimits.reasoningAllowance, freeAllowances[plan]);
+    assert.equal(profile.freeLimits.maxTok, freeReplies[plan]);
+    assert.deepEqual(profile.plans.map(p => p.quotas.free.reasoningAllowance), freeAllowances);
+    assert.deepEqual(profile.plans.map(p => p.quotas.free.maxTok), freeReplies);
     assert.deepEqual([profile.freeLimits.req, profile.plusLimits.req, profile.proLimits.req, profile.limits.req], [
       [40, 40, 17, 20], [80, 55, 34, 60], [150, 90, 66, 120], [280, 120, 100, 230],
     ][plan]);
@@ -651,7 +660,7 @@ await test('The allowance grows by plan across all four pools within the existin
 
     assert.equal((await ask('flint-v1.1', 'medium')).charge.pool, 'free');
     assert.deepEqual(providerPayload.reasoning, { effort: 'medium' });
-    assert.equal(providerPayload.max_tokens, profile.freeLimits.maxTok + allowance);
+    assert.equal(providerPayload.max_tokens, freeReplies[plan] + freeAllowances[plan]);
     assert.equal((await ask('gpt-6-luna')).charge.pool, 'plus');
     assert.equal(coarenaRequests.at(-1).max_tokens, profile.plusLimits.maxTok + allowance);
     assert.equal((await ask('particle-1')).charge.pool, 'pro');

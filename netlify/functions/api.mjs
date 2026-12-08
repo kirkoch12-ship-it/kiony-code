@@ -243,7 +243,7 @@ async function me(req) {
     proUsage: { r: proUsage.r, t: proUsage.t, estimated: proUsage.estimated },
     models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => {
       const unavailableReason = m.provider === 'requesty' && !requestyConfigured ? 'Требуется подключение Requesty'
-        : m.provider === 'kado' && !kadoConfigured ? 'Требуется ключ Kado Managed' : undefined;
+        : m.provider === 'kado' && !kadoConfigured ? 'Модель пока не подключена' : undefined;
       return {
         id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus), pro: Boolean(m.pro),
         outputPrice: m.output / 1000,

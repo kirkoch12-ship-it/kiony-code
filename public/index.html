@@ -1348,15 +1348,17 @@ function openPlans() {
         details.append(el('div', 'plan-quota', `Проверки в браузере · до ${p.browserChecks} в день`));
       }
       if (Number.isInteger(p.reasoningAllowance)) {
-        details.append(el('div', 'plan-quota', `Запас на рассуждения · до ${p.reasoningAllowance.toLocaleString('ru-RU')} токенов за запрос`));
+        details.append(el('div', 'plan-quota', `Рассуждения моделей Plus, Pro и Ultra · до ${p.reasoningAllowance.toLocaleString('ru-RU')} токенов за запрос`));
       }
       for (const [key, name] of Object.entries(modelGroupNames)) {
         const quota = p.quotas?.[key];
         if (!quota) continue;
         let text = `${quota.req} запросов · ${quota.tok} токенов в день`;
         if (quota.bud) text += ` · бюджет $${quota.bud.m}/день`;
+        const reasoning = Number.isInteger(quota.reasoningAllowance)
+          ? ` Запас на рассуждения до ${quota.reasoningAllowance.toLocaleString('ru-RU')} токенов.` : '';
         details.append(el('div', 'plan-quota quota-' + key,
-          `Модели ${name} · ${text}. Ввод до ${quota.inTok}, предел текста ответа ≈${quota.maxTok} токенов.`));
+          `Модели ${name} · ${text}. Ввод до ${quota.inTok}, предел текста ответа ≈${quota.maxTok} токенов.${reasoning}`));
       }
       row.append(marker, details);
       box.append(row);
@@ -1493,7 +1495,7 @@ function playReasoningBurst() {
 function openReasoning(selected) {
   const current = preferredReasoning(selected);
   modal('Рассуждения · ' + selected.name, box => {
-    const reserve = st.reasoningAllowance?.toLocaleString('ru-RU');
+    const reserve = (selected.free ? st.freeLimits?.reasoningAllowance ?? st.reasoningAllowance : st.reasoningAllowance)?.toLocaleString('ru-RU');
     const warning = reserve
       ? `Запас на рассуждения · до ${reserve} токенов за запрос в пределах дневной квоты. Предел текста ответа приблизительный.`
       : reasoningWarning;
@@ -1643,7 +1645,7 @@ function quotaText(pool, detailed = false) {
   }
   if (pool === 'reasoning') {
     const reserve = st.reasoningAllowance?.toLocaleString('ru-RU');
-    return reserve ? `Запас на рассуждения · до ${reserve} токенов за запрос в пределах дневной квоты.` : '';
+    return reserve ? `Рассуждения моделей Plus, Pro и Ultra · до ${reserve} токенов за запрос в пределах дневной квоты.` : '';
   }
   const [, usageKey, limitsKey] = quotaFields[pool];
   const limits = st[limitsKey];
@@ -1657,7 +1659,10 @@ function quotaText(pool, detailed = false) {
   let line = `Модели ${modelGroupNames[pool]}${plan} · запросы ${usage.r}/${limits.req} · токены ${approximate}${usage.t}/${limits.tok}${budget} в день`;
   if (!detailed) return line;
   line += `. Сообщение до ${limits.inTok} токенов, предел текста ответа ≈${limits.maxTok} токенов.`;
-  if (pool === 'free') line += ' Квота общая для моделей с меткой Free.';
+  if (pool === 'free') {
+    if (Number.isInteger(limits.reasoningAllowance)) line += ` Запас на рассуждения до ${limits.reasoningAllowance.toLocaleString('ru-RU')} токенов за запрос.`;
+    line += ' Квота общая для моделей с меткой Free.';
+  }
   if (pool === 'pro') line += ' Квота общая для моделей Pro.';
   if (pool === 'plus') {
     const names = st.models.filter(m => m.plus).map(m => m.name).join(', ');

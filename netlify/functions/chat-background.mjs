@@ -287,7 +287,6 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const isKado = selected.provider === 'kado';
     const checksModelIdentity = isKilo || isRequesty;
     if (isRequesty && !apiKey) throw new Error('Требуется подключение Requesty.');
-    if (isKado && !apiKey) throw new Error('Требуется ключ Kado Managed.');
     if (!base || (!apiKey && !isKilo)) throw new Error('Модель пока недоступна из-за настроек сайта.');
     const safetyIdentifier = isKado ? await kadoUserId(store, email) : undefined;
 
@@ -331,7 +330,8 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const off = selected.reasoningLevels?.find(level => level === 'none' || level === 'off');
     const preferred = selected.reasoningLevels?.includes(reasoning) ? reasoning : selected.reasoningEffort;
     const effort = browserReview && off ? off : preferred;
-    const reasoningAllowance = effort === 'none' || effort === 'off' ? 0 : browserReview ? 2048 : REASONING_ALLOWANCES[tier];
+    const reasoningAllowance = effort === 'none' || effort === 'off' ? 0
+      : browserReview ? 2048 : (plan.reasoningAllowance ?? REASONING_ALLOWANCES[tier]);
     const replyLimit = reasoningAllowance ? plan.maxTok : undefined;
     const staged = reasoningAllowance > 0 && Boolean(off) && (isKilo || selected.provider === 'gateway');
     quotaKey = keys.current;
@@ -474,7 +474,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
         throw new Error('Модель сейчас перегружена. Попробуй чуть позже.');
       }
       if (response.status === 429) throw new Error(isKado
-        ? 'Kado ограничил запросы. Попробуй позже или выбери другую модель через /models.'
+        ? 'Провайдер ограничил запросы. Попробуй позже или выбери другую модель через /models.'
         : 'Слишком много запросов к модели. Попробуй чуть позже.');
       if ([401, 402, 403, 404].includes(response.status)) throw new Error('Модель сейчас недоступна. Выбери другую через /models.');
       if (response.status === 400 || response.status === 422) throw new Error('Модель отклонила запрос. Попробуй сократить сообщение или проверить вложение.');
