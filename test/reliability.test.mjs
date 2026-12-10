@@ -6,6 +6,7 @@ import { limitReplyText, readCompletionStream, splitCompletionText } from '../li
 import { browserCheckInput, browserCheckUsage, reserveBrowserCheck } from '../lib/browser-check.mjs';
 import { MODELS } from '../lib/models.mjs';
 import { reserveEmailNetworkAttempt, reservePasswordAccountAttempt, reservePasswordNetworkAttempt } from '../lib/login-limits.mjs';
+import { claimRegistrationInbox, registrationClient, registrationGuard } from '../lib/registration-guard.mjs';
 
 const email = 'audit-user@example.test';
 const records = new Map();
@@ -352,14 +353,60 @@ await test('Existing password accounts can sign in and distributed login buckets
   assert.ok(Number(mailLimited.headers.get('retry-after')) > 0);
 });
 
+await test('Registration quotas are shared over a network and reserve a browser atomically', async () => {
+  const store = db();
+  const getClient = ip => registrationClient(new Request('https://kiony.local'), ip);
+  const now = Date.UTC(2027, 0, 4, 12);
+  const first = getClient('2001:db8:aa:10::1');
+  const contenders = await Promise.all([
+    registrationGuard(store, 'one@example.test', first, { reserve: true, now }),
+    registrationGuard(store, 'two@example.test', first, { reserve: true, now }),
+  ]);
+  assert.equal(contenders.filter(result => result === undefined).length, 1);
+  assert.equal(contenders.find(Boolean).status, 429);
+  assert.equal(await registrationGuard(store, 'three@example.test', getClient('2001:db8:aa:10::2'), { reserve: true, now }), undefined);
+  assert.equal(await registrationGuard(store, 'four@example.test', getClient('2001:db8:aa:10::3'), { reserve: true, now }), undefined);
+  const fifth = getClient('2001:db8:aa:10::4');
+  const networkBlock = await registrationGuard(store, 'five@example.test', fifth, { reserve: true, now });
+  assert.equal(networkBlock.status, 429);
+  assert.match(networkBlock.error, /этой сети/);
+  assert.equal(await registrationGuard(store, 'five@example.test', fifth, { reserve: true, now: now + 864e5 }), undefined);
+  assert.equal((await registrationGuard(store, 'six@example.test', first, { now: now + 864e5 })).status, 429);
+  assert.equal(await registrationGuard(store, 'six@example.test', first, { now: now + 7 * 864e5 }), undefined);
+  assert.equal(getClient('::ffff:192.0.2.51').network, getClient('192.0.2.51').network);
+});
+
+await test('Gmail aliases use one inbox while other domains keep distinct addresses', async () => {
+  const store = db();
+  const client = () => registrationClient(new Request('https://kiony.local'));
+  assert.equal(await claimRegistrationInbox(store, 'mail.box@gmail.com'), true);
+  assert.equal(await claimRegistrationInbox(store, 'mail.box@gmail.com'), true);
+  assert.equal((await registrationGuard(store, 'mailbox+second@googlemail.com', client())).status, 409);
+  await store.setJSON('u:firstmail@gmail.com', {});
+  assert.equal((await registrationGuard(store, 'first.mail+tag@gmail.com', client())).status, 409);
+  for (const address of ['a.b@example.test', 'ab@example.test', 'ab+tag@example.test']) {
+    assert.equal(await registrationGuard(store, address, client(), { reserve: true }), undefined);
+  }
+});
+
 let token;
 await test('WorkOS registration stores an account and the returned session resolves to a Free plan', async () => {
-  const sent = await api('auth/workos', { body: { email, mode: 'register', password: 'test-password' } });
+  const config = await route.fetch(new Request('https://kiony.local/api/auth/config'));
+  const setCookie = config.headers.get('set-cookie');
+  assert.match(setCookie, /^__Host-kc_registration=[0-9a-f]{48}; Path=\/; .*; Secure; HttpOnly; SameSite=Lax$/);
+  const cookie = setCookie.split(';', 1)[0];
+  const send = (path, body) => route.fetch(new Request('https://kiony.local/api/' + path, {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json', 'x-real-ip': '192.0.2.20' }, body: JSON.stringify(body),
+  }));
+  const sent = await send('auth/workos', { email, mode: 'register', password: 'test-password' });
   assert.equal(sent.status, 200);
-  assert.equal(sent.body.verificationRequired, true);
-  const confirmed = await api('auth/workos', { body: { email, mode: 'register', challengeId: sent.body.challengeId, code: '123456' } });
+  const challenge = await sent.json();
+  assert.equal(challenge.verificationRequired, true);
+  const confirmed = await send('auth/workos', { email, mode: 'register', challengeId: challenge.challengeId, code: '123456' });
   assert.equal(confirmed.status, 200);
-  ({ token } = confirmed.body);
+  ({ token } = await confirmed.json());
+  assert.equal((await send('auth/workos', { email: 'another-signup@example.test', mode: 'register', password: 'test-password' })).status, 429);
+  assert.equal((await send('auth', { email, action: 'login', password: 'test-password' })).status, 200);
   assert.match(token, /^[a-f0-9]{48}$/);
   const me = await api('me', { token });
   assert.equal(me.body.planName, 'Free');

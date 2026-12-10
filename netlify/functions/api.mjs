@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { promisify } from 'node:util';
 import { readJSON, RequestBodyError } from '../../lib/api-body.mjs';
 import { reserveEmailNetworkAttempt, reservePasswordAccountAttempt, reservePasswordNetworkAttempt } from '../../lib/login-limits.mjs';
+import { registrationClient, registrationGuard } from '../../lib/registration-guard.mjs';
 import { MODELS } from '../../lib/models.mjs';
 import { kadoManagedKey } from '../../lib/kado.mjs';
 import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PRO_MODEL_LIMITS, REASONING_ALLOWANCES, PLANS, effective } from '../../lib/plans.mjs';
@@ -34,6 +35,12 @@ const passwordLimited = seconds => json(429, { error: 'Слишком много
 const emailLimited = seconds => json(429, { error: 'Слишком много запросов на отправку кода. Попробуй позже.' },
   { 'retry-after': String(seconds) });
 
+async function signupDenied(store, email, client, reserve = false) {
+  const block = await registrationGuard(store, email, client, { reserve });
+  if (block) return json(block.status, { error: block.error },
+    block.retryAfter && { 'retry-after': String(block.retryAfter) });
+}
+
 const tokenOf = req => /^Bearer ([a-f0-9]{48})$/.exec(req.headers.get('authorization') || '')?.[1];
 async function userOf(req) {
   const token = tokenOf(req);
@@ -50,7 +57,7 @@ async function logout(req) {
   return json(200, { signedOut: true });
 }
 
-async function googleAuth(req) {
+async function googleAuth(req, client) {
   const config = googleAuthConfig();
   if (!config) return json(503, { error: 'Вход через Google пока не подключён' });
   const { idToken } = await readJSON(req, authBodyBytes);
@@ -65,7 +72,10 @@ async function googleAuth(req) {
   const { email, uid } = account;
   let user = await loadUser(email);
   if (!user) {
-    const created = await db().setJSON(`u:${email}`, {
+    const store = db();
+    const denied = await signupDenied(store, email, client, true);
+    if (denied) return denied;
+    const created = await store.setJSON(`u:${email}`, {
       googleUid: uid, plan: 0, per: 'm', until: 0, emailVerified: true,
     }, { onlyIfNew: true });
     if (created.modified) return startSession(email);
@@ -79,7 +89,7 @@ async function googleAuth(req) {
 
 const workosEnabled = () => Boolean(process.env.WORKOS_API_KEY?.trim() && process.env.WORKOS_CLIENT_ID?.trim());
 
-async function workosAuth(req, clientIp) {
+async function workosAuth(req, clientIp, client) {
   if (!workosEnabled()) return json(503, { error: 'Вход по коду пока недоступен' });
   const { email: raw, code, mode, password, challengeId } = await readJSON(req, authBodyBytes);
   const email = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
@@ -98,6 +108,10 @@ async function workosAuth(req, clientIp) {
   if (!registering && !user) return json(404, { error: 'Аккаунт не найден. Выбери «Зарегистрироваться».' });
 
   const store = db();
+  if (registering) {
+    const denied = await signupDenied(store, email, client);
+    if (denied) return denied;
+  }
   const id = 'workos-challenge:' + email;
   const challenge = await store.getWithMetadata(id, { type: 'json' });
   const match = challenge ? { onlyIfMatch: challenge.etag } : { onlyIfNew: true };
@@ -145,6 +159,8 @@ async function workosAuth(req, clientIp) {
   }
 
   if (registering) {
+    const denied = await signupDenied(store, email, client, true);
+    if (denied) return denied;
     const created = await store.setJSON(`u:${email}`, {
       ...challenge.data.credentials, workosId: verified.id, emailVerified: true, plan: 0, per: 'm', until: 0,
     }, { onlyIfNew: true });
@@ -155,7 +171,7 @@ async function workosAuth(req, clientIp) {
   return startSession(email);
 }
 
-async function auth(req, clientIp) {
+async function auth(req, clientIp, client) {
   const { action, email: raw, password, verificationCode } = await readJSON(req, authBodyBytes);
   const email = String(raw || '').trim().toLowerCase();
   const pw = typeof password === 'string' ? password : '';
@@ -172,12 +188,16 @@ async function auth(req, clientIp) {
   const user = await loadUser(email);
   if (action === 'register') {
     if (user) return json(409, { error: 'Такой аккаунт уже есть. Нажми «Войти»' });
+    const denied = await signupDenied(store, email, client);
+    if (denied) return denied;
     if (verificationCode === undefined) {
       const retry = await reserveEmailNetworkAttempt(store, clientIp);
       if (retry) return emailLimited(retry);
     }
     const proof = await verifyRegistration(store, email, verificationCode);
     if (!proof.body.verified) return json(proof.status, proof.body);
+    const reservationDenied = await signupDenied(store, email, client, true);
+    if (reservationDenied) return reservationDenied;
     const salt = crypto.randomBytes(16).toString('hex');
     const created = await store.setJSON(`u:${email}`, {
       salt, hash: await hashPw(pw, salt), plan: 0, per: 'm', until: 0, emailVerified: true,
@@ -391,17 +411,28 @@ async function browserCheck(req) {
   }
 }
 
+async function handleAuth(req, path, clientIp) {
+  const client = registrationClient(req, clientIp);
+  let response;
+  if (path === '/api/auth/config') {
+    if (req.method !== 'GET') return json(404, { error: 'Нет такого адреса' });
+    response = json(200, { google: googleAuthConfig(), workos: workosEnabled(),
+      emailRegistration: Boolean(process.env.RESEND_API_KEY?.trim() && process.env.REGISTRATION_EMAIL_FROM?.trim()),
+    });
+  } else if (req.method === 'POST') {
+    if (path === '/api/auth/workos') response = await workosAuth(req, clientIp, client);
+    else if (path === '/api/auth/google') response = await googleAuth(req, client);
+    else if (path === '/api/auth') response = await auth(req, clientIp, client);
+  }
+  if (!response) return json(404, { error: 'Нет такого адреса' });
+  if (client.cookie) response.headers.append('set-cookie', client.cookie);
+  return response;
+}
+
 export async function handleApi(req, path, startChat = startNetlifyChat, clientIp) {
   try {
     if (path === '/api/owner/accounts' && req.method === 'POST') return await ownerAccounts(req);
-    if (path === '/api/auth/config' && req.method === 'GET') {
-      return json(200, { google: googleAuthConfig(), workos: workosEnabled(),
-        emailRegistration: Boolean(process.env.RESEND_API_KEY?.trim() && process.env.REGISTRATION_EMAIL_FROM?.trim()),
-      });
-    }
-    if (path === '/api/auth/workos' && req.method === 'POST') return await workosAuth(req, clientIp);
-    if (path === '/api/auth/google' && req.method === 'POST') return await googleAuth(req);
-    if (path === '/api/auth' && req.method === 'POST') return await auth(req, clientIp);
+    if (path === '/api/auth' || path.startsWith('/api/auth/')) return await handleAuth(req, path, clientIp);
     if (path === '/api/logout' && req.method === 'POST') return await logout(req);
     if (path === '/api/history' && ['GET', 'POST'].includes(req.method)) return await history(req);
     if (path === '/api/browser-check' && req.method === 'POST') return await browserCheck(req);
