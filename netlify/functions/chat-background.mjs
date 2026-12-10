@@ -7,13 +7,14 @@ import { sessionEmail, validToken } from '../../lib/sessions.mjs';
 import { chatRuntimeMs, claimChatJob, fetchForChatJob, finishChatJob, markChatContinuation, markChatDispatched } from '../../lib/chat-jobs.mjs';
 import { limitReplyText } from '../../lib/provider-stream.mjs';
 import { anthropicBody } from '../../lib/anthropic-messages.mjs';
+import { geminiBody } from '../../lib/gemini-content.mjs';
 import { browserCheckInput } from '../../lib/browser-check.mjs';
 
 const PROVIDERS = {
   modelscope: { base: () => 'https://api-inference.modelscope.ai/v1', key: () => process.env.MODELSCOPE_API_KEY?.trim() },
   comet:   { base: () => 'https://api.cometapi.com/v1', key: () => process.env.COMETAPI_KEY },
   coarena: { base: () => process.env.COARENA_URL,       key: () => process.env.COARENA_KEY },
-  gemini:  { base: () => 'https://generativelanguage.googleapis.com/v1beta/openai', key: () => process.env.GEMINI_API_KEY?.trim() },
+  gemini:  { base: () => 'https://generativelanguage.googleapis.com/v1beta', key: () => process.env.GEMINI_API_KEY?.trim() },
   kilo:    { base: () => 'https://ai-gateway.kilo.ai/api/v1', key: () => process.env.KILO_API_KEY?.trim() },
   requesty: { base: () => 'https://router.requesty.ai/v1', key: () => process.env.REQUESTY_API_KEY?.trim() },
   kado:    { base: () => 'https://api.kado.so/v1', key: kadoManagedKey },
@@ -289,6 +290,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const isKilo = selected.provider === 'kilo';
     const isRequesty = selected.provider === 'requesty';
     const isKado = selected.provider === 'kado';
+    const isGemini = selected.provider === 'gemini';
     const checksModelIdentity = isKilo || isRequesty;
     if (isRequesty && !apiKey) throw new Error('Требуется подключение Requesty.');
     if (!base || (!apiKey && !isKilo)) throw new Error('Модель пока недоступна из-за настроек сайта.');
@@ -380,16 +382,17 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       return;
     }
     dispatched = true;
-    const endpoint = base.replace(/\/+$/, '') + (anthropic ? '/messages' : '/chat/completions');
+    const endpoint = base.replace(/\/+$/, '') + (isGemini ? `/models/${requestedModel}:streamGenerateContent?alt=sse`
+      : anthropic ? '/messages' : '/chat/completions');
     const sendCompletion = (payload, { reasoningEffort = effort, ...options } = {}) =>
       fetchForChatJob(store, jobKey, email, endpoint, {
         headers: {
           'Content-Type': 'application/json',
-          ...(apiKey && (anthropic ? { 'x-api-key': apiKey } : { Authorization: `Bearer ${apiKey}` })),
+          ...(apiKey && (isGemini ? { 'x-goog-api-key': apiKey } : anthropic ? { 'x-api-key': apiKey } : { Authorization: `Bearer ${apiKey}` })),
           ...(anthropic && { 'anthropic-version': '2023-06-01' }),
         },
-        body: anthropic ? anthropicBody(payload, reasoningEffort) : payload, anthropic,
-        retryUnavailable: selected.provider === 'gemini',
+        body: isGemini ? geminiBody(payload) : anthropic ? anthropicBody(payload, reasoningEffort) : payload,
+        anthropic, gemini: isGemini,
         deadline, replyLimit, estimateUsage, reasoningLimit: reasoningAllowance,
         mayPublish: (response, modelId) => {
           if (checksModelIdentity) return modelId === requestedModel;
@@ -484,7 +487,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       return;
     }
     if (unavailable || !response.ok || result?.error) {
-      if (selected.provider === 'gemini' && response.status === 503) {
+      if (isGemini && response.status === 503) {
         const googleStatus = result?.error?.status;
         console.warn('Kiony Code Gemini HTTP 503', /^[A-Z_]{1,32}$/.test(googleStatus ?? '') ? googleStatus : 'UNKNOWN');
         throw new Error(rejected

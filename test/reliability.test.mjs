@@ -94,19 +94,23 @@ globalThis.fetch = async (input, options = {}) => {
     return Response.json({ user: { email, id: 'audit-user', email_verified: true } });
   }
   if (url.hostname === 'generativelanguage.googleapis.com') {
-    assert.equal(url.pathname, '/v1beta/openai/chat/completions');
-    assert.equal(new Headers(options.headers).get('authorization'), 'Bearer gemini-fixture');
+    const streaming = url.pathname.endsWith(':streamGenerateContent');
+    assert.equal(url.pathname, '/v1beta/models/gemini-4-hydrogen:' + (streaming ? 'streamGenerateContent' : 'generateContent'));
+    assert.equal(url.searchParams.get('alt'), streaming ? 'sse' : null);
+    assert.equal(new Headers(options.headers).get('x-goog-api-key'), 'gemini-fixture');
     const request = JSON.parse(options.body);
-    geminiRequests.push(request);
+    geminiRequests.push({ request, streaming });
     if (geminiUnavailableAttempts > 0) {
       geminiUnavailableAttempts--;
       return Response.json({ error: { status: 'UNAVAILABLE' } }, { status: 503, headers: { 'retry-after': '0' } });
     }
-    const chunks = [
-      { model: request.model, choices: [{ delta: { content: 'Готово' }, finish_reason: 'stop' }] },
-      { model: request.model, choices: [], usage: { prompt_tokens: 120, completion_tokens: 24, total_tokens: 144 } },
-    ];
-    return new Response(chunks.map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join('') + 'data: [DONE]\n\n',
+    const thought = { thought: true, text: 'Краткое резюме проверки' };
+    const answer = { text: 'Готово' };
+    const usageMetadata = { promptTokenCount: 120, candidatesTokenCount: 19, thoughtsTokenCount: 5, totalTokenCount: 144 };
+    const completion = parts => ({ candidates: [{ content: { parts }, finishReason: 'STOP' }], usageMetadata });
+    if (!streaming) return Response.json(completion([thought, answer]));
+    const chunks = [{ candidates: [{ content: { parts: [thought] } }] }, completion([answer])];
+    return new Response(chunks.map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join(''),
       { headers: { 'content-type': 'text/event-stream' } });
   }
   if (url.hostname === 'coarena.ai') {
@@ -348,13 +352,14 @@ await test('Gemini Hydrogen uses the Google key, image input, reasoning and the 
       type: 'image', name: 'square.png',
       content: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKUlEQVR4nO3NMQ0AAAgDsElB6qSjgoOkSf9m2lMRCAQCgUAgEAgEX4IFJViAPf9cmWUAAAAASUVORK5CYII=',
     } });
-    const request = geminiRequests.at(-1);
-    assert.equal(request.model, model);
-    assert.equal(request.stream, true);
-    assert.equal(request.reasoning_effort, 'xhigh');
-    assert.equal(request.messages.at(-1).content[1].type, 'image_url');
+    const { request, streaming } = geminiRequests.at(-1);
+    assert.equal(streaming, true);
+    assert.deepEqual(request.generationConfig.thinkingConfig, { thinkingLevel: 'xhigh', includeThoughts: true });
+    assert.ok(request.generationConfig.maxOutputTokens > 0);
+    assert.equal(request.contents.at(-1).parts[1].inlineData.mimeType, 'image/png');
     assert.equal(result.reply, 'Готово');
-    assert.deepEqual(result.charge, { pool: 'plus', requests: 1, tokens: 144, cost: 0 });
+    assert.equal(result.reasoningText, 'Краткое резюме проверки');
+    assert.deepEqual(result.charge, { pool: 'plus', requests: 1, tokens: 144, cost: 0, reasoningTokens: 5 });
 
     geminiUnavailableAttempts = 2;
     const unavailable = await start();
@@ -366,8 +371,9 @@ await test('Gemini Hydrogen uses the Google key, image input, reasoning and the 
     geminiUnavailableAttempts = 1;
     const recovered = await start();
     assert.equal(geminiRequests.length, 5);
+    assert.deepEqual(geminiRequests.slice(3).map(call => call.streaming), [true, false]);
     assert.equal(recovered.reply, 'Готово');
-    assert.deepEqual(recovered.charge, { pool: 'plus', requests: 1, tokens: 144, cost: 0 });
+    assert.deepEqual(recovered.charge, { pool: 'plus', requests: 1, tokens: 144, cost: 0, reasoningTokens: 5 });
   } finally {
     geminiUnavailableAttempts = 0;
     if (key === undefined) delete process.env.GEMINI_API_KEY;
