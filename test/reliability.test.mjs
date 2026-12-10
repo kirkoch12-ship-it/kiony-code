@@ -32,8 +32,10 @@ let requestyCompletion;
 let requestyTrial = false;
 const kiloModels = [
   'baidu/ernie-5.5-flash-preview:free', 'particle-ai/particle-1:free',
+  'liquid/lfm-3-1.7b:free', 'meta/muse-ember-1.1:free',
 ];
 let kiloPrice = '0';
+let kiloTrialModel;
 let kiloResponseModel;
 let kiloCost = 0;
 let kiloCompletion;
@@ -96,7 +98,9 @@ globalThis.fetch = async (input, options = {}) => {
   }
   if (url.hostname === 'generativelanguage.googleapis.com') {
     const streaming = url.pathname.endsWith(':streamGenerateContent');
-    assert.equal(url.pathname, '/v1beta/models/gemini-4-hydrogen:' + (streaming ? 'streamGenerateContent' : 'generateContent'));
+    const model = url.pathname.match(/^\/v1beta\/models\/(gemini-4-hydrogen|gemini-3\.5-flash-lite):/)?.[1];
+    assert.ok(model);
+    assert.equal(url.pathname, '/v1beta/models/' + model + ':' + (streaming ? 'streamGenerateContent' : 'generateContent'));
     assert.equal(url.searchParams.get('alt'), streaming ? 'sse' : null);
     assert.equal(new Headers(options.headers).get('x-goog-api-key'), 'gemini-fixture');
     const request = JSON.parse(options.body);
@@ -205,6 +209,7 @@ globalThis.fetch = async (input, options = {}) => {
     if (url.pathname === '/api/v1/models') {
       return Response.json({ data: kiloModels.map(id => ({
         id, isFree: true, pricing: { prompt: '0', completion: kiloPrice, discount: 0 },
+        ...(id === kiloTrialModel && { description: 'Trial use only' }),
       })) });
     }
     assert.equal(url.pathname, '/api/v1/chat/completions');
@@ -311,7 +316,8 @@ await test('The model catalog orders Free by capability and paid pools by output
   try {
     const { models } = (await api('me', { token })).body;
     assert.deepEqual(models.map(model => model.id), [
-      'nemotron-3.5-lightning-free', 'kado-overflow', 'tinsel-alpha', 'flint-v1.1', 'kado', 'beam-contributor',
+      'nemotron-3.5-lightning-free', 'kado-overflow', 'lfm3-1.7b', 'tinsel-alpha', 'flint-v1.1',
+      'kado', 'gemini-3.5-flash-lite', 'muse-ember-1.1', 'beam-contributor',
       'glm-5.2', 'gemini-4-hydrogen', 'gpt-6-luna', 'ergo-1-0', 'gemini-3-8-flash',
       'ernie-5.5-flash-preview', 'gemma-4-31b-it', 'particle-1',
       'mistral-nemo', 'ling-3.0-flash', 'qwen3.7-flash', 'mimo-v2.6-flash',
@@ -402,6 +408,48 @@ await test('Gemini Hydrogen uses the Google key, image input, reasoning and the 
     geminiUnavailableAttempts = 0;
     if (key === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = key;
+  }
+});
+
+await test('New Free models send verified upstream IDs and respect provider limits', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const token = await createSession(db(), 'new-free-models@example.test');
+  const oldKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = 'gemini-fixture';
+  const start = async model => {
+    const { status, body } = await api('chat', { token, body: {
+      model, messages: [{ role: 'user', content: 'Ответь кратко' }],
+    } });
+    assert.equal(status, 200);
+    await background.at(-1);
+    return (await api('job?id=' + body.jobId, { token })).body;
+  };
+  try {
+    const lfm = await start('lfm3-1.7b');
+    assert.equal(lfm.status, 'done');
+    assert.equal(lfm.charge.pool, 'free');
+    assert.equal(kiloRequests.at(-1).body.model, 'liquid/lfm-3-1.7b:free');
+    assert.equal(kiloRequests.at(-1).body.max_tokens, 8192);
+
+    const muse = await start('muse-ember-1.1');
+    assert.equal(muse.status, 'done');
+    assert.equal(muse.charge.pool, 'free');
+    assert.equal(kiloRequests.at(-1).body.model, 'meta/muse-ember-1.1:free');
+    assert.deepEqual(kiloRequests.at(-1).body.reasoning, { effort: 'minimal' });
+
+    kiloTrialModel = 'meta/muse-ember-1.1:free';
+    const count = kiloRequests.length;
+    assert.match((await start('muse-ember-1.1')).error, /только для пробного использования/);
+    assert.equal(kiloRequests.length, count);
+
+    const gemini = await start('gemini-3.5-flash-lite');
+    assert.equal(gemini.status, 'done');
+    assert.equal(gemini.charge.pool, 'free');
+    assert.equal(geminiRequests.at(-1).request.generationConfig.thinkingConfig.thinkingLevel, 'minimal');
+  } finally {
+    kiloTrialModel = undefined;
+    if (oldKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = oldKey;
   }
 });
 

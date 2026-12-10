@@ -104,6 +104,9 @@ async function checkFreePricing(base, modelId, provider, apiKey, needsVision) {
         Object.entries(pricing).some(([key, rate]) => key !== 'discount' && !isZero(rate))) {
       throw new Error('Модель недоступна: не удалось подтвердить нулевую цену');
     }
+    if (/trial use only|non.production/i.test(entry.description ?? '')) {
+      throw new Error('Модель доступна только для пробного использования.');
+    }
     return;
   }
   const isPaid = rate => (typeof rate === 'string' || typeof rate === 'number') && Number.isFinite(Number(rate)) && Number(rate) > 0;
@@ -331,8 +334,9 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     }
     if (messages.length > 1 || hints) packets.push(packet(messages.slice(-1), 1, ''));
     const requestedModel = selected.upstream || model;
-    const providerOutputCap = checksModelIdentity || (selected.free && selected.provider === 'gateway')
-      ? await checkFreePricing(base, requestedModel, selected.provider, apiKey, attached?.type === 'image') : selected.providerOutputCap;
+    const verifiedOutputCap = checksModelIdentity || (selected.free && selected.provider === 'gateway')
+      ? await checkFreePricing(base, requestedModel, selected.provider, apiKey, attached?.type === 'image') : undefined;
+    const providerOutputCap = verifiedOutputCap ?? selected.providerOutputCap;
     const off = selected.reasoningLevels?.find(level => level === 'none' || level === 'off');
     const preferred = selected.reasoningLevels?.includes(reasoning) ? reasoning : selected.reasoningEffort;
     const effort = browserReview && off ? off : preferred;
