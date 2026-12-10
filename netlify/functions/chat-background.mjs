@@ -88,21 +88,21 @@ async function checkFreePricing(base, modelId, provider, apiKey, needsVision) {
   const pricing = entry?.pricing;
   const isZero = rate => /^0(?:\.0+)?$/.test(String(rate));
   if (provider === 'requesty') {
-    if ([401, 403].includes(response?.status)) throw new Error('Requesty отклонил доступ к каталогу. Проверь ключ в настройках проекта.');
+    if ([401, 403].includes(response?.status)) throw new Error('Не удалось получить доступ к каталогу моделей.');
     const freeRates = row => ['input_price', 'output_price', 'cached_price'].every(rate => isZero(row?.[rate]));
     if (entry?.api !== 'chat' || !freeRates(entry) || !Array.isArray(pricing) || !pricing.length || !pricing.every(freeRates)) {
-      throw new Error('Модель Requesty недоступна: не удалось подтвердить нулевую цену');
+      throw new Error('Модель недоступна: не удалось подтвердить нулевую цену');
     }
-    if (/trial|non.production/i.test(entry.privacy_comments || '')) throw new Error('Модель Requesty доступна только для пробного использования.');
-    if (!Number.isSafeInteger(entry.max_output_tokens) || entry.max_output_tokens < 1) throw new Error('Requesty не указал предел генерации.');
-    if (needsVision && entry.supports_vision_inline !== true) throw new Error('Requesty сейчас не подтверждает поддержку картинок у этой модели.');
+    if (/trial|non.production/i.test(entry.privacy_comments || '')) throw new Error('Модель доступна только для пробного использования.');
+    if (!Number.isSafeInteger(entry.max_output_tokens) || entry.max_output_tokens < 1) throw new Error('Не удалось подтвердить предел генерации для этой модели.');
+    if (needsVision && entry.supports_vision_inline !== true) throw new Error('Не удалось подтвердить поддержку картинок у этой модели.');
     return entry.max_output_tokens;
   }
   if (provider === 'kilo') {
     if (!modelId.endsWith(':free') || entry?.isFree !== true ||
         !isZero(pricing?.prompt) || !isZero(pricing?.completion) ||
         Object.entries(pricing).some(([key, rate]) => key !== 'discount' && !isZero(rate))) {
-      throw new Error('Модель Kilo недоступна: не удалось подтвердить нулевую цену');
+      throw new Error('Модель недоступна: не удалось подтвердить нулевую цену');
     }
     return;
   }
@@ -273,6 +273,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
   try {
     const selected = typeof model === 'string' && Object.hasOwn(MODELS, model) ? MODELS[model] : undefined;
     if (!selected) throw new Error('Такой модели нет');
+    if (selected.unavailableReason) throw new Error(selected.unavailableReason);
     if (browserReview && selected.browserReview === false) throw new Error('Для автоисправления проекта выбери другую модель.');
     const { plan: tier } = effective(await store.get(`u:${email}`, { type: 'json' }));
     pool = selected.free ? 'free' : selected.plus ? 'plus' : selected.pro ? 'pro' : 'other';
@@ -292,7 +293,6 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const isKado = selected.provider === 'kado';
     const isGemini = selected.provider === 'gemini';
     const checksModelIdentity = isKilo || isRequesty;
-    if (isRequesty && !apiKey) throw new Error('Требуется подключение Requesty.');
     if (!base || (!apiKey && !isKilo)) throw new Error('Модель пока недоступна из-за настроек сайта.');
     const safetyIdentifier = isKado ? await kadoUserId(store, email) : undefined;
 
@@ -491,8 +491,8 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
         const googleStatus = result?.error?.status;
         console.warn('Kiony Code Gemini HTTP 503', /^[A-Z_]{1,32}$/.test(googleStatus ?? '') ? googleStatus : 'UNKNOWN');
         throw new Error(rejected
-          ? 'Gemini API временно недоступен. Запрос и токены не списаны.'
-          : 'Gemini API временно недоступен. Попробуй чуть позже.');
+          ? 'Модель временно недоступна. Запрос и токены не списаны.'
+          : 'Модель временно недоступна. Попробуй чуть позже.');
       }
       if (/at capacity|overloaded/i.test(String(providerError)) || response.status === 503) {
         throw new Error('Модель сейчас перегружена. Попробуй чуть позже.');

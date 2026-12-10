@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { limitReplyText, readCompletionStream, splitCompletionText } from '../lib/provider-stream.mjs';
 import { browserCheckInput, browserCheckUsage, reserveBrowserCheck } from '../lib/browser-check.mjs';
+import { MODELS } from '../lib/models.mjs';
 
 const email = 'audit-user@example.test';
 const records = new Map();
@@ -322,6 +323,29 @@ await test('The model catalog orders Free by capability and paid pools by output
     else process.env.MODELSCOPE_API_KEY = previousKey;
   }
 });
+
+const pausedModels = ['gemini-4-hydrogen', 'tinsel-alpha', 'ernie-5.5-flash-preview', 'particle-1'];
+await test('Paused models are visible but cannot start generation or consume quota', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const token = await createSession(db(), 'paused-models@example.test');
+  const before = (await api('me', { token })).body;
+  for (const model of pausedModels) {
+    const entry = before.models.find(item => item.id === model);
+    assert.equal(entry.cap, 0);
+    assert.ok(entry.unavailableReason);
+    const { body: { jobId } } = await api('chat', { token, body: { model, messages: [{ role: 'user', content: 'Тест' }] } });
+    await background.at(-1);
+    const { body } = await api('job?id=' + jobId, { token });
+    assert.equal(body.status, 'error');
+    assert.equal(body.error, entry.unavailableReason);
+    assert.equal(body.charge, undefined);
+  }
+  const after = (await api('me', { token })).body;
+  for (const pool of ['freeUsage', 'plusUsage', 'proUsage']) assert.deepEqual(after[pool], before[pool]);
+});
+
+// Exercise the routing adapters with fixtures even while their real models are paused.
+for (const model of pausedModels) delete MODELS[model].unavailableReason;
 
 await test('Gemini Hydrogen uses the Google key, image input, reasoning and the Plus quota', async () => {
   const { createSession } = await import('../lib/sessions.mjs');
@@ -653,8 +677,8 @@ await test('Requesty activates only the verified free Gemma route and keeps it i
   assert.equal(disabled.pro, true);
   assert.equal(disabled.vision, true);
   assert.equal(disabled.cap, 0);
-  assert.match(disabled.unavailableReason, /Requesty/);
-  assert.match((await ask()).error, /Требуется подключение Requesty/);
+  assert.equal(disabled.unavailableReason, 'Модель пока не подключена');
+  assert.match((await ask()).error, /Модель пока недоступна из-за настроек сайта/);
   assert.match((await ask('nvidia/nemotron-3-ultra-550b-a55b')).error, /Такой модели нет/);
   assert.equal(requestyRequests.length, 0);
   assert.deepEqual((await profile()).proUsage, { r: 0, t: 0 });

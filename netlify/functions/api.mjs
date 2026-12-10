@@ -243,9 +243,10 @@ async function me(req) {
     proLimits,
     proUsage: { r: proUsage.r, t: proUsage.t, estimated: proUsage.estimated },
     models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => {
-      const unavailableReason = m.provider === 'requesty' && !requestyConfigured ? 'Требуется подключение Requesty'
-        : m.provider === 'gemini' && !geminiConfigured ? 'Модель пока не подключена'
-        : m.provider === 'kado' && !kadoConfigured ? 'Модель пока не подключена' : undefined;
+      const unconfigured = m.provider === 'requesty' && !requestyConfigured
+        || m.provider === 'gemini' && !geminiConfigured
+        || m.provider === 'kado' && !kadoConfigured;
+      const unavailableReason = m.unavailableReason || (unconfigured ? 'Модель пока не подключена' : undefined);
       return {
         id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus), pro: Boolean(m.pro),
         outputPrice: m.output / 1000,
@@ -350,7 +351,7 @@ async function browserCheck(req) {
   if (!email) return json(401, { error: 'Нужен вход' });
   const input = browserCheckInput(await req.json().catch(() => null));
   if (!input) return json(400, { error: 'Для проверки нужен HTML до 160 КБ и до шести допустимых действий.' });
-  if (process.env.VERCEL !== '1') return json(503, { error: 'Браузерная проверка доступна в версии Kiony Code на Vercel.' });
+  if (process.env.VERCEL !== '1') return json(503, { error: 'Браузерная проверка недоступна в этой версии Kiony Code.' });
   const { plan } = effective(await loadUser(email));
   const limit = await reserveBrowserCheck(db(), email, PLANS[plan].browserChecks);
   if (limit) return json(429, { error: limit });
