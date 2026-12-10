@@ -15,6 +15,7 @@ let providerPayload;
 let gatewayCompletion;
 const coarenaRequests = [];
 const geminiRequests = [];
+let geminiUnavailableAttempts = 0;
 let geminiLengthLimited = false;
 const cometRequests = [];
 const modelScopeRequests = [];
@@ -97,6 +98,10 @@ globalThis.fetch = async (input, options = {}) => {
     assert.equal(new Headers(options.headers).get('authorization'), 'Bearer gemini-fixture');
     const request = JSON.parse(options.body);
     geminiRequests.push(request);
+    if (geminiUnavailableAttempts > 0) {
+      geminiUnavailableAttempts--;
+      return Response.json({ error: { status: 'UNAVAILABLE' } }, { status: 503, headers: { 'retry-after': '0' } });
+    }
     const chunks = [
       { model: request.model, choices: [{ delta: { content: 'Готово' }, finish_reason: 'stop' }] },
       { model: request.model, choices: [], usage: { prompt_tokens: 120, completion_tokens: 24, total_tokens: 144 } },
@@ -350,7 +355,21 @@ await test('Gemini Hydrogen uses the Google key, image input, reasoning and the 
     assert.equal(request.messages.at(-1).content[1].type, 'image_url');
     assert.equal(result.reply, 'Готово');
     assert.deepEqual(result.charge, { pool: 'plus', requests: 1, tokens: 144, cost: 0 });
+
+    geminiUnavailableAttempts = 2;
+    const unavailable = await start();
+    assert.match(unavailable.error, /Запрос и токены не списаны/);
+    assert.deepEqual(unavailable.charge, { pool: 'plus', requests: 0, tokens: 0, cost: 0 });
+    assert.equal(geminiRequests.length, 3);
+    assert.deepEqual((await catalog()).plusUsage, { r: 1, t: 144, c: 0 });
+
+    geminiUnavailableAttempts = 1;
+    const recovered = await start();
+    assert.equal(geminiRequests.length, 5);
+    assert.equal(recovered.reply, 'Готово');
+    assert.deepEqual(recovered.charge, { pool: 'plus', requests: 1, tokens: 144, cost: 0 });
   } finally {
+    geminiUnavailableAttempts = 0;
     if (key === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = key;
   }

@@ -19,7 +19,7 @@ const PROVIDERS = {
   kado:    { base: () => 'https://api.kado.so/v1', key: kadoManagedKey },
   gateway: { base: () => 'https://ai-gateway.vercel.sh/v1', key: () => process.env.AI_GATEWAY_API_KEY },
 };
-const REJECTION_STATUSES = new Set([401, 402, 403, 404, 413, 429]);
+const REJECTION_STATUSES = new Set([401, 402, 403, 404, 413, 429, 503]);
 const isLengthLimited = reason => reason === 'length' || reason === 'max_tokens';
 const hasAnswer = content => typeof content === 'string' && Boolean(content.trim())
   && !/^[`~]{1,2}$|^(?:`{3,}|~{3,})[\w.+-]*(?:[ \t]+[^\r\n]+)?$/.test(content.trim());
@@ -389,6 +389,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
           ...(anthropic && { 'anthropic-version': '2023-06-01' }),
         },
         body: anthropic ? anthropicBody(payload, reasoningEffort) : payload, anthropic,
+        retryUnavailable: selected.provider === 'gemini',
         deadline, replyLimit, estimateUsage, reasoningLimit: reasoningAllowance,
         mayPublish: (response, modelId) => {
           if (checksModelIdentity) return modelId === requestedModel;
@@ -483,6 +484,13 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       return;
     }
     if (unavailable || !response.ok || result?.error) {
+      if (selected.provider === 'gemini' && response.status === 503) {
+        const googleStatus = result?.error?.status;
+        console.warn('Kiony Code Gemini HTTP 503', /^[A-Z_]{1,32}$/.test(googleStatus ?? '') ? googleStatus : 'UNKNOWN');
+        throw new Error(rejected
+          ? 'Gemini API временно недоступен. Запрос и токены не списаны.'
+          : 'Gemini API временно недоступен. Попробуй чуть позже.');
+      }
       if (/at capacity|overloaded/i.test(String(providerError)) || response.status === 503) {
         throw new Error('Модель сейчас перегружена. Попробуй чуть позже.');
       }
