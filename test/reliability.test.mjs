@@ -361,17 +361,17 @@ await test('Gemini Hydrogen uses the Google key, image input, reasoning and the 
     assert.equal(result.reasoningText, 'Краткое резюме проверки');
     assert.deepEqual(result.charge, { pool: 'plus', requests: 1, tokens: 144, cost: 0, reasoningTokens: 5 });
 
-    geminiUnavailableAttempts = 2;
+    geminiUnavailableAttempts = 3;
     const unavailable = await start();
     assert.match(unavailable.error, /Запрос и токены не списаны/);
     assert.deepEqual(unavailable.charge, { pool: 'plus', requests: 0, tokens: 0, cost: 0 });
-    assert.equal(geminiRequests.length, 3);
+    assert.equal(geminiRequests.length, 4);
     assert.deepEqual((await catalog()).plusUsage, { r: 1, t: 144, c: 0 });
 
-    geminiUnavailableAttempts = 1;
+    geminiUnavailableAttempts = 2;
     const recovered = await start();
-    assert.equal(geminiRequests.length, 5);
-    assert.deepEqual(geminiRequests.slice(3).map(call => call.streaming), [true, false]);
+    assert.equal(geminiRequests.length, 7);
+    assert.deepEqual(geminiRequests.slice(4).map(call => call.streaming), [true, false, false]);
     assert.equal(recovered.reply, 'Готово');
     assert.deepEqual(recovered.charge, { pool: 'plus', requests: 1, tokens: 144, cost: 0, reasoningTokens: 5 });
   } finally {
@@ -751,17 +751,17 @@ await test('Free models have larger reply and reasoning allowances within the ex
     assert.deepEqual(profile.plans.map(p => p.quotas.free.reasoningAllowance), freeAllowances);
     assert.deepEqual(profile.plans.map(p => p.quotas.free.maxTok), freeReplies);
     assert.deepEqual([profile.freeLimits.req, profile.plusLimits.req, profile.proLimits.req, profile.limits.req], [
-      [40, 40, 17, 20], [80, 55, 34, 60], [150, 90, 66, 120], [280, 120, 100, 230],
+      [40, 45, 17, 20], [80, 55, 34, 60], [150, 90, 66, 120], [280, 120, 100, 230],
     ][plan]);
     assert.deepEqual([profile.freeLimits.tok, profile.plusLimits.tok, profile.proLimits.tok, profile.limits.tok], [
-      [80000, 55000, 45000, 20000], [200000, 125000, 100000, 100000],
+      [80000, 62000, 45000, 20000], [200000, 125000, 100000, 100000],
       [400000, 250000, 200000, 200000], [750000, 380000, 390000, 500000],
     ][plan]);
     assert.deepEqual([profile.plusLimits.inTok, profile.plusLimits.maxTok, profile.plusLimits.bud], [
-      [1000, 6144, 0.016], [2500, 8192, 0.04], [5000, 9728, 0.09], [10000, 10240, 0.2],
+      [1000, 6144, 0.018], [2500, 8192, 0.04], [5000, 9728, 0.09], [10000, 10240, 0.2],
     ][plan]);
     assert.equal(profile.limits.maxTok, [4096, 6144, 9216, 10240][plan]);
-    assert.deepEqual(profile.plans.map(p => p.quotas.plus.bud), [0.016, 0.04, 0.09, 0.2].map(bud => ({ m: bud, w: bud })));
+    assert.deepEqual(profile.plans.map(p => p.quotas.plus.bud), [0.018, 0.04, 0.09, 0.2].map(bud => ({ m: bud, w: bud })));
     assert.deepEqual(profile.plans.map(p => p.quotas.other.bud), [0.008, 0.02, 0.04, 0.1].map(bud => ({ m: bud, w: bud })));
     if (plan > 0) {
       await store.setJSON(`u:${address}`, { plan, per: 'w', until });
@@ -1084,7 +1084,7 @@ await test('A long Gemini Plus request leaves room to continue on Free and repor
     return (await api('job?id=' + response.body.jobId, { token: session })).body;
   };
   const initial = await profile();
-  assert.equal(initial.plusLimits.bud, 0.016);
+  assert.equal(initial.plusLimits.bud, 0.018);
   assert.equal(initial.plusLimits.requestBudgetPercent, 70);
   assert.deepEqual(initial.models.find(m => m.id === model).reasoningLevels, ['low', 'medium', 'high', 'max']);
   assert.equal(initial.models.find(m => m.id === model).reasoningDefault, 'low');
@@ -1097,7 +1097,7 @@ await test('A long Gemini Plus request leaves room to continue on Free and repor
     assert.equal(first.charge.reasoningTokens, 512);
     assert.equal(coarenaRequests.at(-1).reasoning_effort, 'low');
     assert.equal(first.generationCap, coarenaRequests.at(-1).max_tokens);
-    assert.ok(first.charge.cost > 0.01 && first.charge.cost <= 0.0112);
+    assert.ok(first.charge.cost > 0.01 && first.charge.cost <= 0.0126);
 
     const second = await ask([...messages, { role: 'assistant', content: first.reply },
       { role: 'user', content: 'Продолжи', continuation: true }], 'max');
