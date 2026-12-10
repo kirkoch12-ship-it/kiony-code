@@ -14,6 +14,7 @@ let providerMode = 'reply';
 let providerPayload;
 let gatewayCompletion;
 const coarenaRequests = [];
+const geminiRequests = [];
 let geminiLengthLimited = false;
 const cometRequests = [];
 const modelScopeRequests = [];
@@ -90,6 +91,18 @@ globalThis.fetch = async (input, options = {}) => {
     if (url.pathname.endsWith('/magic_auth')) return Response.json({});
     assert.equal(body.code, '123456');
     return Response.json({ user: { email, id: 'audit-user', email_verified: true } });
+  }
+  if (url.hostname === 'generativelanguage.googleapis.com') {
+    assert.equal(url.pathname, '/v1beta/openai/chat/completions');
+    assert.equal(new Headers(options.headers).get('authorization'), 'Bearer gemini-fixture');
+    const request = JSON.parse(options.body);
+    geminiRequests.push(request);
+    const chunks = [
+      { model: request.model, choices: [{ delta: { content: 'Готово' }, finish_reason: 'stop' }] },
+      { model: request.model, choices: [], usage: { prompt_tokens: 120, completion_tokens: 24, total_tokens: 144 } },
+    ];
+    return new Response(chunks.map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join('') + 'data: [DONE]\n\n',
+      { headers: { 'content-type': 'text/event-stream' } });
   }
   if (url.hostname === 'coarena.ai') {
     assert.equal(url.pathname, '/api/v1/chat/completions');
@@ -289,7 +302,7 @@ await test('The model catalog orders Free by capability and paid pools by output
     const { models } = (await api('me', { token })).body;
     assert.deepEqual(models.map(model => model.id), [
       'nemotron-3.5-lightning-free', 'kado-overflow', 'tinsel-alpha', 'flint-v1.1', 'kado', 'beam-contributor',
-      'glm-5.2', 'gpt-6-luna', 'ergo-1-0', 'gemini-3-8-flash',
+      'glm-5.2', 'gemini-4-hydrogen', 'gpt-6-luna', 'ergo-1-0', 'gemini-3-8-flash',
       'ernie-5.5-flash-preview', 'gemma-4-31b-it', 'particle-1',
       'mistral-nemo', 'ling-3.0-flash', 'qwen3.7-flash', 'mimo-v2.6-flash',
       'qwen4-35b-a3b', 'claude-haiku-5-5', 'gpt-6-2-sol',
@@ -298,6 +311,48 @@ await test('The model catalog orders Free by capability and paid pools by output
   } finally {
     if (previousKey === undefined) delete process.env.MODELSCOPE_API_KEY;
     else process.env.MODELSCOPE_API_KEY = previousKey;
+  }
+});
+
+await test('Gemini Hydrogen uses the Google key, image input, reasoning and the Plus quota', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const token = await createSession(db(), 'hydrogen@example.test');
+  const model = 'gemini-4-hydrogen';
+  const key = process.env.GEMINI_API_KEY;
+  const catalog = async () => (await api('me', { token })).body;
+  const start = async (options = {}) => {
+    const { status, body } = await api('chat', { token, body: {
+      model, messages: [{ role: 'user', content: 'Ответь кратко' }], ...options,
+    } });
+    assert.equal(status, 200);
+    await background.at(-1);
+    return (await api('job?id=' + body.jobId, { token })).body;
+  };
+  try {
+    delete process.env.GEMINI_API_KEY;
+    assert.equal((await catalog()).models.find(m => m.id === model).cap, 0);
+    assert.match((await start()).error, /недоступна из-за настроек сайта/);
+    assert.equal(geminiRequests.length, 0);
+
+    process.env.GEMINI_API_KEY = ' gemini-fixture ';
+    const entry = (await catalog()).models.find(m => m.id === model);
+    assert.equal(entry.plus, true);
+    assert.equal(entry.cap, 20);
+    assert.deepEqual(entry.reasoningLevels, ['low', 'medium', 'high', 'xhigh']);
+    const result = await start({ reasoning: 'xhigh', attachment: {
+      type: 'image', name: 'square.png',
+      content: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKUlEQVR4nO3NMQ0AAAgDsElB6qSjgoOkSf9m2lMRCAQCgUAgEAgEX4IFJViAPf9cmWUAAAAASUVORK5CYII=',
+    } });
+    const request = geminiRequests.at(-1);
+    assert.equal(request.model, model);
+    assert.equal(request.stream, true);
+    assert.equal(request.reasoning_effort, 'xhigh');
+    assert.equal(request.messages.at(-1).content[1].type, 'image_url');
+    assert.equal(result.reply, 'Готово');
+    assert.deepEqual(result.charge, { pool: 'plus', requests: 1, tokens: 144, cost: 0 });
+  } finally {
+    if (key === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = key;
   }
 });
 
@@ -964,7 +1019,8 @@ await test('Coarena vision models accept the same inline image path and use the 
   const messages = [{ role: 'user', content: 'Какой цвет на картинке?' }];
   const requestCount = coarenaRequests.length;
   const { models } = (await api('me', { token })).body;
-  assert.deepEqual(models.filter(model => model.plus && model.vision).map(model => model.id), ['gpt-6-luna', 'gemini-3-8-flash']);
+  assert.deepEqual(models.filter(model => model.plus && model.vision && model.cap).map(model => model.id),
+    ['gpt-6-luna', 'gemini-3-8-flash']);
 
   for (const model of ['gpt-6-luna', 'gemini-3-8-flash']) {
     const response = await api('chat', { token, body: { model, messages, attachment } });

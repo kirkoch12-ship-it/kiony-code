@@ -13,6 +13,7 @@ const PROVIDERS = {
   modelscope: { base: () => 'https://api-inference.modelscope.ai/v1', key: () => process.env.MODELSCOPE_API_KEY?.trim() },
   comet:   { base: () => 'https://api.cometapi.com/v1', key: () => process.env.COMETAPI_KEY },
   coarena: { base: () => process.env.COARENA_URL,       key: () => process.env.COARENA_KEY },
+  gemini:  { base: () => 'https://generativelanguage.googleapis.com/v1beta/openai', key: () => process.env.GEMINI_API_KEY?.trim() },
   kilo:    { base: () => 'https://ai-gateway.kilo.ai/api/v1', key: () => process.env.KILO_API_KEY?.trim() },
   requesty: { base: () => 'https://router.requesty.ai/v1', key: () => process.env.REQUESTY_API_KEY?.trim() },
   kado:    { base: () => 'https://api.kado.so/v1', key: kadoManagedKey },

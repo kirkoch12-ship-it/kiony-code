@@ -213,6 +213,7 @@ async function me(req) {
   const proLimits = PRO_MODEL_LIMITS[plan];
   const requestyConfigured = Boolean(process.env.REQUESTY_API_KEY?.trim());
   const kadoConfigured = Boolean(kadoManagedKey());
+  const geminiConfigured = Boolean(process.env.GEMINI_API_KEY?.trim());
   const [usage, freeUsage, plusUsage, proUsage, browserChecks] = await Promise.all([
     dailyUsage(email),
     dailyUsage(email, true),
@@ -243,6 +244,7 @@ async function me(req) {
     proUsage: { r: proUsage.r, t: proUsage.t, estimated: proUsage.estimated },
     models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => {
       const unavailableReason = m.provider === 'requesty' && !requestyConfigured ? 'Требуется подключение Requesty'
+        : m.provider === 'gemini' && !geminiConfigured ? 'Модель пока не подключена'
         : m.provider === 'kado' && !kadoConfigured ? 'Модель пока не подключена' : undefined;
       return {
         id, name: m.name, description: m.description, free: Boolean(m.free), plus: Boolean(m.plus), pro: Boolean(m.pro),
