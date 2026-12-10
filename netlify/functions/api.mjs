@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
+import { readJSON, RequestBodyError } from '../../lib/api-body.mjs';
+import { reserveEmailNetworkAttempt, reservePasswordAccountAttempt, reservePasswordNetworkAttempt } from '../../lib/login-limits.mjs';
 import { MODELS } from '../../lib/models.mjs';
 import { kadoManagedKey } from '../../lib/kado.mjs';
 import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PRO_MODEL_LIMITS, REASONING_ALLOWANCES, PLANS, effective } from '../../lib/plans.mjs';
@@ -14,13 +17,22 @@ import { browserCheckCooldownMs, browserCheckInput, browserCheckUsage, reserveBr
 
 export const config = { path: '/api/*' };
 
-const json = (status, body) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
+const json = (status, body, headers) => Response.json(body, {
+  status, headers: { 'cache-control': 'no-store', ...headers },
+});
 const modelGroupRank = model => model.free ? 0 : model.plus ? 1 : model.pro ? 2 : 3;
 const orderedModels = Object.entries(MODELS).sort(([, a], [, b]) =>
   modelGroupRank(a) - modelGroupRank(b) || a.output - b.output || a.capability - b.capability || a.input - b.input
 );
-const hashPw = (pw, salt) => crypto.scryptSync(pw, salt, 32).toString('hex');
+const scrypt = promisify(crypto.scrypt);
+const hashPw = async (pw, salt) => (await scrypt(pw, salt, 32)).toString('hex');
 const loadUser = email => db().get(`u:${email}`, { type: 'json' });
+const authBodyBytes = 32 * 1024;
+const chatBodyBytes = 4 * 1024 * 1024;
+const passwordLimited = seconds => json(429, { error: 'Слишком много попыток входа. Попробуй позже.' },
+  { 'retry-after': String(seconds) });
+const emailLimited = seconds => json(429, { error: 'Слишком много запросов на отправку кода. Попробуй позже.' },
+  { 'retry-after': String(seconds) });
 
 const tokenOf = req => /^Bearer ([a-f0-9]{48})$/.exec(req.headers.get('authorization') || '')?.[1];
 async function userOf(req) {
@@ -41,7 +53,7 @@ async function logout(req) {
 async function googleAuth(req) {
   const config = googleAuthConfig();
   if (!config) return json(503, { error: 'Вход через Google пока не подключён' });
-  const { idToken } = await req.json();
+  const { idToken } = await readJSON(req, authBodyBytes);
   let account;
   try {
     account = await verifiedGoogleAccount(idToken, config);
@@ -67,9 +79,9 @@ async function googleAuth(req) {
 
 const workosEnabled = () => Boolean(process.env.WORKOS_API_KEY?.trim() && process.env.WORKOS_CLIENT_ID?.trim());
 
-async function workosAuth(req) {
+async function workosAuth(req, clientIp) {
   if (!workosEnabled()) return json(503, { error: 'Вход по коду пока недоступен' });
-  const { email: raw, code, mode, password, challengeId } = await req.json();
+  const { email: raw, code, mode, password, challengeId } = await readJSON(req, authBodyBytes);
   const email = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(400, { error: 'Неверная почта' });
   if (code !== undefined && (typeof code !== 'string' || !/^\d{6}$/.test(code))) {
@@ -102,9 +114,11 @@ async function workosAuth(req) {
     if (challenge && now - challenge.data.sentAt < 60000) {
       return json(429, { error: 'Подожди минуту перед повторной отправкой' });
     }
+    const retry = await reserveEmailNetworkAttempt(store, clientIp, now);
+    if (retry) return emailLimited(retry);
     const challengeId = crypto.randomBytes(24).toString('hex');
     const salt = registering ? crypto.randomBytes(16).toString('hex') : null;
-    const credentials = registering ? { salt, hash: hashPw(password, salt) } : null;
+    const credentials = registering ? { salt, hash: await hashPw(password, salt) } : null;
     if (!(await store.setJSON(id, { sentAt: now, attempts: 0, mode, challengeId, credentials }, match)).modified || !await reserveEmail(store, now)) {
       return json(429, { error: 'Лимит отправки кодов исчерпан. Попробуй позже.' });
     }
@@ -141,28 +155,43 @@ async function workosAuth(req) {
   return startSession(email);
 }
 
-async function auth(req) {
-  const { action, email: raw, password, verificationCode } = await req.json();
+async function auth(req, clientIp) {
+  const { action, email: raw, password, verificationCode } = await readJSON(req, authBodyBytes);
   const email = String(raw || '').trim().toLowerCase();
-  const pw = String(password || '');
+  const pw = typeof password === 'string' ? password : '';
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(400, { error: 'Неверная почта' });
+  if (action !== 'login' && action !== 'register') return json(400, { error: 'Выбери регистрацию или вход' });
   if (pw.length < 6) return json(400, { error: 'Пароль от 6 символов' });
+  if (action === 'register' && pw.length > 256) return json(400, { error: 'Пароль должен содержать от 6 до 256 символов' });
 
+  const store = db();
+  if (action === 'login') {
+    const retry = await reservePasswordNetworkAttempt(store, clientIp);
+    if (retry) return passwordLimited(retry);
+  }
   const user = await loadUser(email);
   if (action === 'register') {
     if (user) return json(409, { error: 'Такой аккаунт уже есть. Нажми «Войти»' });
-    const proof = await verifyRegistration(db(), email, verificationCode);
+    if (verificationCode === undefined) {
+      const retry = await reserveEmailNetworkAttempt(store, clientIp);
+      if (retry) return emailLimited(retry);
+    }
+    const proof = await verifyRegistration(store, email, verificationCode);
     if (!proof.body.verified) return json(proof.status, proof.body);
     const salt = crypto.randomBytes(16).toString('hex');
-    const created = await db().setJSON(`u:${email}`, {
-      salt, hash: hashPw(pw, salt), plan: 0, per: 'm', until: 0, emailVerified: true,
+    const created = await store.setJSON(`u:${email}`, {
+      salt, hash: await hashPw(pw, salt), plan: 0, per: 'm', until: 0, emailVerified: true,
     }, { onlyIfNew: true });
     if (!created.modified) return json(409, { error: 'Такой аккаунт уже есть. Нажми «Войти»' });
   } else {
     if (!user) return json(404, { error: 'Аккаунта нет. Сначала зарегистрируйся' });
     if (!user.hash || !user.salt) return json(401, { error: user.workosId
       ? 'Для этого аккаунта нажми «Получить код на почту»' : 'Для этого аккаунта нажми «Войти через Google»' });
-    if (hashPw(pw, user.salt) !== user.hash) return json(401, { error: 'Неверный пароль' });
+    const retry = await reservePasswordAccountAttempt(store, email);
+    if (retry) return passwordLimited(retry);
+    const actual = await scrypt(pw, user.salt, 32);
+    const expected = Buffer.from(user.hash, 'hex');
+    if (actual.length !== expected.length || !crypto.timingSafeEqual(actual, expected)) return json(401, { error: 'Неверный пароль' });
   }
   return startSession(email);
 }
@@ -172,7 +201,7 @@ const ownerEmail = 'kirkoch12@gmail.com';
 async function ownerAccounts(req) {
   const email = await userOf(req);
   if (email !== ownerEmail) return json(403, { error: 'Нет доступа' });
-  const { offset } = await req.json();
+  const { offset } = await readJSON(req, 2048);
   const start = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
   const store = db();
   const { blobs } = await store.list({ prefix: 'u:' });
@@ -283,7 +312,7 @@ async function startNetlifyChat(req, { jobId, model, messages, reasoning, attach
 async function chatStart(req, startChat) {
   const email = await userOf(req);
   if (!email) return json(401, { error: 'Нужен вход' });
-  const { model, messages, reasoning, attachment, checkRequested, browserReview } = await req.json();
+  const { model, messages, reasoning, attachment, checkRequested, browserReview } = await readJSON(req, chatBodyBytes);
   if (!Array.isArray(messages) || !messages.length) return json(400, { error: 'Пустой запрос' });
 
   const jobId = crypto.randomUUID();
@@ -321,7 +350,7 @@ async function job(req, cancel = false) {
 async function code(req) {
   const email = await userOf(req);
   if (!email) return json(401, { error: 'Нужен вход' });
-  const { code: raw } = await req.json();
+  const { code: raw } = await readJSON(req, 2048);
   const c = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
   if (!c || c.length > 128 || /[\x00-\x1f\x7f]/.test(c)) return json(400, { error: 'Введи код активации.' });
   try {
@@ -337,10 +366,7 @@ async function code(req) {
 async function history(req) {
   const email = await userOf(req);
   if (!email) return json(401, { error: 'Нужен вход' });
-  const operation = req.method === 'POST' ? await req.json().catch(() => null) : undefined;
-  if (req.method === 'POST' && (!operation || typeof operation !== 'object')) {
-    return json(400, { error: 'Некорректная операция с историей.' });
-  }
+  const operation = req.method === 'POST' ? await readJSON(req, chatBodyBytes) : undefined;
   const { plan } = effective(await loadUser(email));
   const { status, body } = await chatHistory(db(), email, PLANS[plan], operation);
   return json(status, body);
@@ -349,7 +375,7 @@ async function history(req) {
 async function browserCheck(req) {
   const email = await userOf(req);
   if (!email) return json(401, { error: 'Нужен вход' });
-  const input = browserCheckInput(await req.json().catch(() => null));
+  const input = browserCheckInput(await readJSON(req, 1024 * 1024));
   if (!input) return json(400, { error: 'Для проверки нужен HTML до 160 КБ и до шести допустимых действий.' });
   if (process.env.VERCEL !== '1') return json(503, { error: 'Браузерная проверка недоступна в этой версии Kiony Code.' });
   const { plan } = effective(await loadUser(email));
@@ -365,7 +391,7 @@ async function browserCheck(req) {
   }
 }
 
-export async function handleApi(req, path, startChat = startNetlifyChat) {
+export async function handleApi(req, path, startChat = startNetlifyChat, clientIp) {
   try {
     if (path === '/api/owner/accounts' && req.method === 'POST') return await ownerAccounts(req);
     if (path === '/api/auth/config' && req.method === 'GET') {
@@ -373,23 +399,24 @@ export async function handleApi(req, path, startChat = startNetlifyChat) {
         emailRegistration: Boolean(process.env.RESEND_API_KEY?.trim() && process.env.REGISTRATION_EMAIL_FROM?.trim()),
       });
     }
-    if (path === '/api/auth/workos' && req.method === 'POST') return await workosAuth(req);
+    if (path === '/api/auth/workos' && req.method === 'POST') return await workosAuth(req, clientIp);
     if (path === '/api/auth/google' && req.method === 'POST') return await googleAuth(req);
-    if (path === '/api/auth') return await auth(req);
+    if (path === '/api/auth' && req.method === 'POST') return await auth(req, clientIp);
     if (path === '/api/logout' && req.method === 'POST') return await logout(req);
     if (path === '/api/history' && ['GET', 'POST'].includes(req.method)) return await history(req);
     if (path === '/api/browser-check' && req.method === 'POST') return await browserCheck(req);
-    if (path === '/api/me') return await me(req);
-    if (path === '/api/chat') return await chatStart(req, startChat);
-    if (path === '/api/job') return await job(req);
+    if (path === '/api/me' && req.method === 'GET') return await me(req);
+    if (path === '/api/chat' && req.method === 'POST') return await chatStart(req, startChat);
+    if (path === '/api/job' && req.method === 'GET') return await job(req);
     if (path === '/api/job/cancel' && req.method === 'POST') return await job(req, true);
-    if (path === '/api/code') return await code(req);
+    if (path === '/api/code' && req.method === 'POST') return await code(req);
     return json(404, { error: 'Нет такого адреса' });
   } catch (e) {
+    if (e instanceof RequestBodyError) return json(e.status, { error: e.message });
     if (e instanceof StorageConfigurationError) return json(503, { error: e.message });
     console.error('Kiony Code API:', path, e.name);
     return json(500, { error: 'Ошибка сервера' });
   }
 }
 
-export default req => handleApi(req, new URL(req.url).pathname);
+export default (req, context) => handleApi(req, new URL(req.url).pathname, undefined, context?.ip);

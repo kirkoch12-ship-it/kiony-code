@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, scryptSync } from 'node:crypto';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { limitReplyText, readCompletionStream, splitCompletionText } from '../lib/provider-stream.mjs';
 import { browserCheckInput, browserCheckUsage, reserveBrowserCheck } from '../lib/browser-check.mjs';
 import { MODELS } from '../lib/models.mjs';
+import { reserveEmailNetworkAttempt, reservePasswordAccountAttempt, reservePasswordNetworkAttempt } from '../lib/login-limits.mjs';
 
 const email = 'audit-user@example.test';
 const records = new Map();
@@ -300,6 +301,55 @@ await test('Vercel router returns auth capabilities and guards private API route
   assert.equal((await api('job/cancel?id=missing', { body: {} })).status, 401);
   assert.equal((await api('owner/accounts', { body: {} })).status, 403);
   assert.equal((await api('missing')).status, 404);
+});
+
+await test('API body limits return 400 and 413 without starting account operations', async () => {
+  const url = 'https://kiony.local/api/auth';
+  const send = (body, headers) => route.fetch(new Request(url, {
+    method: 'POST', body, headers: { 'content-type': 'application/json', ...headers },
+  }));
+  const before = writes.length;
+  assert.equal((await send('{')).status, 400);
+  assert.equal((await send('null')).status, 400);
+  assert.equal((await send('[]')).status, 400);
+  assert.equal((await send(JSON.stringify({ password: 'p'.repeat(33 * 1024) }))).status, 413);
+  assert.equal((await send('{}', { 'content-length': '65536' })).status, 413);
+  assert.equal((await route.fetch(new Request(url))).status, 404);
+  assert.equal(writes.length, before);
+});
+
+await test('Existing password accounts can sign in and distributed login buckets apply a retry interval', async () => {
+  const store = db();
+  const address = 'password-limit@example.test';
+  const password = 'a valid legacy password';
+  const salt = 'fixture-salt';
+  await store.setJSON(`u:${address}`, { salt, hash: scryptSync(password, salt, 32).toString('hex') });
+  const login = (email, ip) => route.fetch(new Request('https://kiony.local/api/auth', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': ip },
+    body: JSON.stringify({ action: 'login', email, password }),
+  }));
+  const signedIn = await login(address, '192.0.2.1');
+  assert.equal(signedIn.status, 200);
+  assert.equal((await api('me', { token: (await signedIn.json()).token })).status, 200);
+
+  for (let i = 0; i < 9; i++) assert.equal(await reservePasswordAccountAttempt(store, address), 0);
+  const accountLimited = await login(address, '192.0.2.2');
+  assert.equal(accountLimited.status, 429);
+  assert.ok(Number(accountLimited.headers.get('retry-after')) > 0);
+
+  const ip = '192.0.2.3';
+  for (let i = 0; i < 30; i++) assert.equal(await reservePasswordNetworkAttempt(store, ip), 0);
+  assert.equal((await login('new-email@example.test', ip)).status, 429);
+  assert.equal(await reservePasswordNetworkAttempt(store, ip, Date.now() + 16 * 60 * 1000), 0);
+
+  const mailIp = '192.0.2.4';
+  for (let i = 0; i < 8; i++) assert.equal(await reserveEmailNetworkAttempt(store, mailIp), 0);
+  const mailLimited = await route.fetch(new Request('https://kiony.local/api/auth/workos', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': mailIp },
+    body: JSON.stringify({ mode: 'register', email: 'new-email@example.test', password }),
+  }));
+  assert.equal(mailLimited.status, 429);
+  assert.ok(Number(mailLimited.headers.get('retry-after')) > 0);
 });
 
 let token;

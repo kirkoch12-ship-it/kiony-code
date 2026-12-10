@@ -1,4 +1,5 @@
 import { MODELS } from '../../lib/models.mjs';
+import { readJSON, RequestBodyError } from '../../lib/api-body.mjs';
 import { kadoManagedKey, kadoRejectsReasoning, kadoUserId } from '../../lib/kado.mjs';
 import { FREE_MODEL_LIMITS, PLUS_MODEL_LIMITS, PRO_MODEL_LIMITS, REASONING_ALLOWANCES, PLANS, effective } from '../../lib/plans.mjs';
 import { dailyUsageKeys, reserveQuota, settleQuota } from '../../lib/quota.mjs';
@@ -248,9 +249,14 @@ function coarenaSubstitution(response, result, requestedModel) {
 }
 
 export default async (req) => {
-  const { jobId, token, model, messages, reasoning, attachment, checkRequested, browserReview } = await req.json();
-  const email = validToken(token) ? await sessionEmail(db(), token) : null;
-  if (email) await runChat({ jobId, email, model, messages, reasoning, attachment, checkRequested, browserReview });
+  try {
+    const { jobId, token, model, messages, reasoning, attachment, checkRequested, browserReview } = await readJSON(req, 4 * 1024 * 1024 + 4096);
+    const email = validToken(token) ? await sessionEmail(db(), token) : null;
+    if (email) await runChat({ jobId, email, model, messages, reasoning, attachment, checkRequested, browserReview });
+  } catch (error) {
+    if (error instanceof RequestBodyError) return Response.json({ error: error.message }, { status: error.status });
+    throw error;
+  }
 };
 
 export async function runChat({ jobId, email, model, messages, reasoning, attachment, checkRequested, browserReview }) {
