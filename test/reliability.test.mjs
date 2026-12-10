@@ -16,6 +16,8 @@ let providerPayload;
 let gatewayCompletion;
 const coarenaRequests = [];
 const geminiRequests = [];
+let flashLiteInterrupted;
+let flashLiteRecoveryRejected;
 let geminiUnavailableAttempts = 0;
 let geminiLengthLimited = false;
 const cometRequests = [];
@@ -113,7 +115,15 @@ globalThis.fetch = async (input, options = {}) => {
     const answer = { text: 'Готово' };
     const usageMetadata = { promptTokenCount: 120, candidatesTokenCount: 19, thoughtsTokenCount: 5, totalTokenCount: 144 };
     const completion = parts => ({ candidates: [{ content: { parts }, finishReason: 'STOP' }], usageMetadata });
+    if (!streaming && model === 'gemini-3.5-flash-lite' && flashLiteRecoveryRejected) {
+      return Response.json({ error: { status: 'RESOURCE_EXHAUSTED' } }, { status: 429 });
+    }
     if (!streaming) return Response.json(completion([thought, answer]));
+    if (model === 'gemini-3.5-flash-lite' && flashLiteInterrupted) {
+      const partial = { candidates: [{ content: { parts: [flashLiteInterrupted === 'visible' ? answer : thought] } }] };
+      if (flashLiteInterrupted === 'visible') partial.usageMetadata = usageMetadata;
+      return new Response('data: ' + JSON.stringify(partial) + '\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    }
     const chunks = [{ candidates: [{ content: { parts: [thought] } }] }, completion([answer])];
     return new Response(chunks.map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join(''),
       { headers: { 'content-type': 'text/event-stream' } });
@@ -450,6 +460,56 @@ await test('New Free models send verified upstream IDs and respect provider limi
     kiloTrialModel = undefined;
     if (oldKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = oldKey;
+  }
+});
+
+await test('Flash-Lite recovers a reasoning-only disconnect and charges confirmed tokens on a partial reply', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const token = await createSession(db(), 'flash-lite-recovery@example.test');
+  const previousKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = 'gemini-fixture';
+  const start = async () => {
+    const created = await api('chat', { token, body: {
+      model: 'gemini-3.5-flash-lite', reasoning: 'high', messages: [{ role: 'user', content: 'Напиши простую игру' }],
+    } });
+    assert.equal(created.status, 200);
+    await background.at(-1);
+    return (await api('job?id=' + created.body.jobId, { token })).body;
+  };
+  try {
+    flashLiteInterrupted = 'reasoning';
+    const before = geminiRequests.length;
+    const recovered = await start();
+    assert.equal(recovered.status, 'done');
+    assert.equal(recovered.reply, 'Готово');
+    assert.equal(recovered.charge.requests, 1);
+    assert.equal(recovered.charge.tokens, 144);
+    assert.equal(recovered.charge.reserved, undefined);
+    assert.deepEqual(geminiRequests.slice(before).map(({ request, streaming }) => [
+      streaming, request.generationConfig.thinkingConfig.thinkingLevel,
+    ]), [[true, 'high'], [false, 'minimal']]);
+
+    flashLiteInterrupted = 'visible';
+    const partial = await start();
+    assert.equal(partial.limit, 'interrupted');
+    assert.equal(partial.reply, 'Готово');
+    assert.equal(partial.charge.tokens, 144);
+    assert.equal(partial.charge.reserved, undefined);
+    assert.equal(geminiRequests.length, before + 3);
+    assert.deepEqual((await api('me', { token })).body.freeUsage, { r: 2, t: 288 });
+
+    flashLiteInterrupted = 'reasoning';
+    flashLiteRecoveryRejected = true;
+    const rejected = await start();
+    assert.equal(rejected.status, 'error');
+    assert.equal(rejected.charge.tokens, 0);
+    assert.equal(rejected.charge.reserved, undefined);
+    assert.deepEqual((await api('me', { token })).body.freeUsage, { r: 3, t: 288 });
+  } finally {
+    flashLiteInterrupted = undefined;
+    flashLiteRecoveryRejected = undefined;
+    if (previousKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = previousKey;
   }
 });
 

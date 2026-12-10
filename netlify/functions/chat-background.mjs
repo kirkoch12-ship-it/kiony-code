@@ -237,6 +237,8 @@ function reportedUsage(usage, model, reportsCost = false) {
   return { tokens, inputTokens: input, outputTokens, nanos };
 }
 
+const confirmedTokens = usage => usage.tokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+
 function coarenaSubstitution(response, result, requestedModel) {
   const id = response.headers.get('x-coarena-substituted-to') || response.headers.get('x-coarena-model') || result?.model;
   if (typeof id !== 'string' || !/^[a-z0-9._-]{1,96}$/i.test(id) || id === requestedModel) return null;
@@ -295,6 +297,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const isRequesty = selected.provider === 'requesty';
     const isKado = selected.provider === 'kado';
     const isGemini = selected.provider === 'gemini';
+    const isFlashLite = model === 'gemini-3.5-flash-lite';
     const checksModelIdentity = isKilo || isRequesty;
     if (!base || (!apiKey && !isKilo)) throw new Error('Модель пока недоступна из-за настроек сайта.');
     const safetyIdentifier = isKado ? await kadoUserId(store, email) : undefined;
@@ -343,7 +346,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const reasoningAllowance = effort === 'none' || effort === 'off' ? 0
       : browserReview ? 2048 : (plan.reasoningAllowance ?? REASONING_ALLOWANCES[tier]);
     const replyLimit = reasoningAllowance ? plan.maxTok : undefined;
-    const staged = reasoningAllowance > 0 && Boolean(off) && (isKilo || selected.provider === 'gateway');
+    const staged = reasoningAllowance > 0 && (isFlashLite || (Boolean(off) && (isKilo || selected.provider === 'gateway')));
     quotaKey = keys.current;
     const reservation = await reserveQuota(store, keys, {
       jobId, modelId: model, model: { name: selected.name, input: fullInput.rates.input, output: fullInput.rates.output },
@@ -417,40 +420,46 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     }
     let { response, result } = await fetchCompletion(body, { reserveAnswerTime: Boolean(reservation.followUpInput) });
     const first = result?.choices?.[0];
-    let priorUsage, firstCost, answerCost, outputCap = firstCap;
+    let priorUsage, firstTokens, firstCost, answerCost, outputCap = firstCap;
     const firstReasoningTokens = tokenCount(result?.usage?.completion_tokens_details?.reasoning_tokens);
     const firstContent = first?.message?.content ?? '';
     const firstOutput = tokenCount(result?.usage?.completion_tokens);
     const firstVisible = firstReasoningTokens <= firstOutput ? firstOutput - firstReasoningTokens
       : Math.ceil(Buffer.byteLength(firstContent) / 4);
     const hasThoughts = firstReasoningTokens > 0 || first?.message?.reasoning_content?.trim();
+    const endedReasoning = isLengthLimited(first?.finish_reason) && hasThoughts;
+    const needsAnswer = isFlashLite
+      ? !hasAnswer(firstContent) && (result?.interruption || endedReasoning)
+      : (!hasAnswer(firstContent) && ['ReasoningPhaseTimeout', 'TimeoutError'].includes(result?.interruption))
+        || (endedReasoning && firstVisible < plan.maxTok);
     if (reservation.followUpInput && response.ok && (!isKilo || result?.model === requestedModel) && !deadline.aborted &&
-        !(isKilo && Number(result?.usage?.cost) > 0) &&
-        ((!hasAnswer(firstContent) && ['ReasoningPhaseTimeout', 'TimeoutError'].includes(result?.interruption)) ||
-          (isLengthLimited(first?.finish_reason) && hasThoughts && firstVisible < plan.maxTok))) {
-      priorUsage = reportedUsage(result?.interruption ? undefined : result.usage, selected, isKilo);
+        !(isKilo && Number(result?.usage?.cost) > 0) && needsAnswer) {
+      priorUsage = reportedUsage(result?.interruption && !isFlashLite ? undefined : result.usage, selected, isKilo);
       previousReasoning = limitReplyText(first?.message?.reasoning_content ?? '', reasoningAllowance, firstReasoningTokens);
       previousReply = hasAnswer(firstContent) ? limitReplyText(firstContent, replyLimit, firstVisible) : undefined;
       outputCap = plan.maxTok;
+      firstTokens = isFlashLite ? confirmedTokens(priorUsage) : priorUsage.tokens ?? (inputTokens + firstCap);
       firstCost = priorUsage.nanos ?? (inputTokens * rates.input + firstCap * rates.output);
       answerCost = reservation.followUpInput * rates.input + outputCap * rates.output;
-      const direct = { ...body, [outputLimitParam]: outputCap, reasoning: off === 'off' ? { enabled: false } : { effort: 'none' } };
+      const direct = { ...body, [outputLimitParam]: outputCap,
+        ...(isFlashLite ? { reasoning_effort: 'minimal' } : { reasoning: off === 'off' ? { enabled: false } : { effort: 'none' } }) };
       let answerDispatched = false;
       try {
         ({ response, result } = await fetchCompletion(direct, {
           previousReasoning,
+          geminiNonStreaming: isFlashLite,
           onDispatch: () => { answerDispatched = true; },
           estimateUsage: (update, usage) => {
             const live = estimateUsage(update, usage);
-            return { ...live, tokens: live.tokens + (priorUsage.tokens ?? inputTokens + firstCap),
-              nanos: live.nanos + firstCost, estimated: live.estimated || priorUsage.tokens === undefined || priorUsage.nanos === undefined };
+            return { ...live, tokens: live.tokens + firstTokens, nanos: live.nanos + firstCost,
+              estimated: live.estimated || (!isFlashLite && (priorUsage.tokens === undefined || priorUsage.nanos === undefined)) };
           },
         }));
       } catch {
         await settle({
-          tokens: (priorUsage.tokens ?? inputTokens + firstCap) + (answerDispatched ? reservation.followUpInput + outputCap : 0),
+          tokens: firstTokens + (!isFlashLite && answerDispatched ? reservation.followUpInput + outputCap : 0),
           nanos: firstCost + (answerDispatched ? answerCost : 0),
-          estimated: answerDispatched || priorUsage.tokens === undefined || (firstCost > 0 && priorUsage.nanos === undefined),
+          estimated: !isFlashLite && (answerDispatched || priorUsage.tokens === undefined || (firstCost > 0 && priorUsage.nanos === undefined)),
         });
         await put({ status: 'error', reasoningText: previousReasoning || undefined, charge,
           reply: previousReply, limit: previousReply ? 'interrupted' : undefined,
@@ -460,8 +469,10 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       }
     }
     const substitution = selected.provider === 'coarena' ? coarenaSubstitution(response, result, requestedModel) : null;
-    const report = result?.interruption ? { cost: result.usage?.cost } : result?.usage;
+    const partialFlash = isFlashLite && result?.interruption;
+    const report = result?.interruption && !partialFlash ? { cost: result.usage?.cost } : result?.usage;
     const usage = reportedUsage(report, substitution ? substitution.model : selected, checksModelIdentity);
+    const billedTokens = partialFlash ? confirmedTokens(usage) : usage.tokens;
     const providerError = result?.error?.message;
     const unavailable = selected.provider === 'comet' && (
       (response.status === 503 && result?.error?.code === 'model_not_found') ||
@@ -471,12 +482,12 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const imageRejected = attached?.type === 'image' && (response.status === 400 || response.status === 422);
     const rejected = (REJECTION_STATUSES.has(response.status) || imageRejected || unavailable) && noUsage;
     const totalUsage = priorUsage ? {
-      tokens: (priorUsage.tokens ?? inputTokens + firstCap) + (rejected ? 0 : usage.tokens ?? inputTokens + outputCap),
+      tokens: firstTokens + (rejected ? 0 : billedTokens ?? inputTokens + outputCap),
       nanos: firstCost + (rejected ? 0 : usage.nanos ?? answerCost),
-      outputTokens: (priorUsage.outputTokens ?? firstCap) + (rejected ? 0 : usage.outputTokens ?? outputCap),
-      estimated: priorUsage.tokens === undefined || (firstCost > 0 && priorUsage.nanos === undefined) ||
-        (!rejected && (usage.tokens === undefined || (answerCost > 0 && usage.nanos === undefined))),
-    } : { ...usage, rejected };
+      outputTokens: (priorUsage.outputTokens ?? (isFlashLite ? 0 : firstCap)) + (rejected ? 0 : usage.outputTokens ?? (partialFlash ? 0 : outputCap)),
+      estimated: (!isFlashLite && priorUsage.tokens === undefined) || (firstCost > 0 && priorUsage.nanos === undefined) ||
+        (!rejected && (billedTokens === undefined || (answerCost > 0 && usage.nanos === undefined))),
+    } : { ...usage, tokens: billedTokens, rejected };
     const settled = await settle(totalUsage);
     if (!settled) throw new Error('Не удалось подтвердить дневной расход');
     if (settled.exceeded) throw new Error('Провайдер превысил выделенный лимит. Ответ остановлен');
@@ -494,7 +505,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       if (isGemini && response.status === 503) {
         const googleStatus = result?.error?.status;
         console.warn('Kiony Code Gemini HTTP 503', /^[A-Z_]{1,32}$/.test(googleStatus ?? '') ? googleStatus : 'UNKNOWN');
-        throw new Error(rejected
+        throw new Error(rejected && !charge.requests
           ? 'Модель временно недоступна. Запрос и токены не списаны.'
           : 'Модель временно недоступна. Попробуй чуть позже.');
       }
@@ -605,9 +616,11 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       }
       const part = continued.result;
       const replacement = selected.provider === 'coarena' && coarenaSubstitution(continued.response, part, requestedModel);
-      const actual = reportedUsage(part?.interruption ? { cost: part.usage?.cost } : part?.usage,
+      const partialFlash = isFlashLite && part?.interruption;
+      const actual = reportedUsage(part?.interruption && !partialFlash ? { cost: part.usage?.cost } : part?.usage,
         replacement ? replacement.model : selected, checksModelIdentity);
       const additional = await settle({ ...actual,
+        ...(partialFlash && { tokens: confirmedTokens(actual) }),
         rejected: REJECTION_STATUSES.has(continued.response.status) && actual.tokens === undefined && actual.nanos === undefined });
       if (!additional || additional.exceeded || !continued.response.ok || replacement || part?.error
           || (checksModelIdentity && part?.model !== requestedModel)) {
