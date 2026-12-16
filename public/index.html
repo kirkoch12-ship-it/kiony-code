@@ -423,29 +423,33 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
   #fitting{height:100px;margin:5px 0}
   #pet-edit{bottom:-12px;right:-5px}
 }
-#reward{width:min(370px,92vw);max-width:none;max-height:90dvh;padding:0;border:1px solid #494949;border-radius:11px;background:#1c1c1c;color:#eee;font:inherit;text-align:left;box-shadow:0 18px 50px #0007}
-#reward::backdrop{background:#080808b5}
-.ticket{padding:20px}
-.ticket small{font-size:13px;color:#9bddab}
-.ticket small::before{content:'✓ ';font-weight:bold}
-.ticket h2{font-size:30px;line-height:1.2;margin:0}
-.ticket p{color:#bdbdbd;font-size:13px;margin:8px 0 20px}
-.ticket button{width:100%;background:#e7e5e1;padding:11px;border-radius:6px}
-.ticket button:focus-visible{outline:2px solid var(--tier-accent);outline-offset:3px}
-.ticket-head{display:flex;align-items:center;gap:16px;margin:20px 0 0;padding-top:18px;border-top:1px solid #373737}
-.prize{display:grid;grid-template-columns:repeat(11,4px);grid-auto-rows:4px;gap:1px;color:var(--tier-accent)}
-.prize i{background:currentColor}
+#reward{overflow-x:hidden;width:100%;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:none;background:#111214;color:#f7f6ef;text-align:center;font:inherit;overscroll-behavior:contain}
+#reward::backdrop{background:#111214}
+#reward canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.ticket{position:relative;min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px 10px;isolation:isolate}
+.ticket:before{content:'KIONY CODE';letter-spacing:.32em;font-size:12px;color:#bbb;position:absolute;top:max(6%,env(safe-area-inset-top))}
+.ticket small{color:var(--tier-accent);font-size:14px;order:1;margin:12px 0 4px}
+.ticket small:before{content:'✓ '}
+.ticket h2{font-size:clamp(44px,min(15vw,11vh),110px);line-height:1;letter-spacing:-.065em;margin:0}
+.ticket p{order:2;color:#ccc;font-size:14px;margin:0}
+.ticket button{order:3;width:min(240px,75vw);background:var(--tier-accent);padding:14px;border-radius:6px;margin-top:clamp(24px,7vh,72px)}
+.ticket button:focus-visible{outline:2px solid white;outline-offset:4px}
+.prize{--unit:clamp(8px,min(3.5vw,2.1vh),24px);display:grid;grid-template-columns:repeat(11,var(--unit));grid-auto-rows:var(--unit);gap:2px;width:max-content;margin:0 auto clamp(24px,5vh,56px);color:var(--tier-accent)}
+.prize i{background:currentColor;box-shadow:0 3px 0 color-mix(in srgb,currentColor 55%,black)}
+@media(max-height:450px){.ticket:before{display:none}.ticket-head{display:flex;align-items:center;gap:24px}.prize{margin:0}.ticket h2{font-size:36px}}
 @media(prefers-reduced-motion:no-preference){
-  #reward[open]{animation:ticket-in .23s ease-out}
-  .ticket h2{animation:ticket-in .28s .1s both}
-  .prize i{animation:pixel-print .22s ease-out var(--delay) both}
+  #reward[open]{animation:ticket-in .26s ease-out}
+  .ticket h2{animation:name-in .65s .86s both}
+  .ticket small,.ticket p{animation:ticket-in .42s 1.2s both}
+  .prize i{animation:pixel-print .5s ease-out var(--delay) both}
   .tier-medium .prize i{animation-name:pixel-slide}
-  .tier-high .prize i{animation-name:pixel-rise;animation-duration:.46s}
+  .tier-high .prize i{animation:pixel-rise .8s cubic-bezier(.18,.7,.24,1.15) var(--delay) both}
 }
-@keyframes ticket-in{from{opacity:0;transform:translateY(6px)}}
-@keyframes pixel-print{from{opacity:0}45%{background:#fff}}
-@keyframes pixel-slide{from{opacity:0;transform:translateX(-10px)}}
-@keyframes pixel-rise{from{opacity:0;transform:translateY(9px)}60%{transform:translateY(-2px);background:white}}
+@keyframes ticket-in{from{opacity:0;transform:translateY(9px)}}
+@keyframes name-in{from{opacity:0;transform:translateY(32px);letter-spacing:.08em;clip-path:inset(100% 0 0)}to{clip-path:inset(0)}}
+@keyframes pixel-print{from{opacity:0;transform:translateY(-48vh)}70%{background:#fff}}
+@keyframes pixel-slide{from{opacity:0;transform:translateX(-60vw) skewX(-30deg)}70%{background:white}}
+@keyframes pixel-rise{from{opacity:0;transform:translate(var(--dx),var(--dy)) scale(.2)}70%{background:white}}
 .stock-line{display:flex;align-items:center;gap:6px;margin:6px 0}
 .stock-line code{flex:1;overflow-wrap:anywhere;font-size:13px;user-select:all}
 .stock-title{color:var(--tier-accent);margin:15px 0 6px}
@@ -563,6 +567,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 <div id="mask" hidden><div id="modal"></div></div>
 
 <dialog id="reward" aria-labelledby="reward-title" aria-describedby="reward-term">
+  <canvas aria-hidden="true"></canvas>
   <form method="dialog" class="ticket">
     <small>Подписка активирована</small>
     <div class="ticket-head"><div class="prize" aria-hidden="true"></div><h2 id="reward-title"></h2></div>
@@ -1505,6 +1510,72 @@ function openModels() {
   });
 }
 
+// Draw the backdrop on a single surface, using elapsed time rather than frame count.
+function planBackdrop(dialog, plan) {
+  const canvas = dialog.querySelector('canvas');
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  const accent = getComputedStyle(dialog).getPropertyValue('--tier-accent').trim();
+  const particles = Array.from({length:180}, (_,i) => ({
+    angle: i * 2.39996, speed: .35 + Math.random() * .65, phase: Math.random(), x: Math.random(),
+  }));
+  const start = performance.now();
+  let frame;
+  function draw(now) {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    const t = motion.matches ? 4 : Math.min(4, (now-start)/1000);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    ctx.clearRect(0,0,w,h);
+    const cx = w/2, cy = h*.36;
+    ctx.fillStyle = accent;
+    for (let x=cx%26;x<w;x+=26) for(let y=cy%26;y<h;y+=26) {
+      ctx.globalAlpha = .17 * Math.min(1,Math.hypot((x-cx)/cx,(y-h/2)/h)*1.4);
+      ctx.fillRect(x,y,1.5,1.5);
+    }
+    if (t >= 4 || !dialog.open) return;
+    particles.forEach(({angle,speed,phase,x},i) => {
+      ctx.fillStyle = i%5 ? accent : '#fff9e6';
+      ctx.globalAlpha = speed * Math.min(1,4-t);
+      if (plan === 'Starter') {
+        const y = ((t*speed*.85+phase)%1.3-.2)*h;
+        if (Math.abs(x*w-cx)<Math.min(140,w*.39) && y>h*.18 && y<h*.85) return;
+        for(let k=0;k<6;k++){
+          ctx.fillRect(x*w,y-k*9,4,6);
+          ctx.globalAlpha *= .58;
+        }
+      } else if (plan === 'Pro') {
+        const r = Math.pow((phase+t*.72)%1,3);
+        const dx = Math.cos(angle)*w, dy = Math.sin(angle)*h;
+        if(r<.24 || (Math.abs(dx*r)<150 && dy*r>0 && dy*r<h*.51)) return;
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.lineWidth = 2*speed;
+        ctx.beginPath();
+        ctx.moveTo(cx+dx*r,cy+dy*r);
+        ctx.lineTo(cx+dx*r*1.3,cy+dy*r*1.3);
+        ctx.stroke();
+      } else {
+        const group = i%5, age = t-.85-group*.32;
+        if(age<0 || age>1.75) return;
+        const radius = Math.min(w,h)*.43*speed*(1-Math.exp(-3*age));
+        const px = w*[.5,.14,.86,.22,.78][group]+Math.cos(angle)*radius;
+        const py = h*[.35,.25,.27,.64,.61][group]+Math.sin(angle)*radius+age*age*h*.14;
+        if (age>.05 && Math.abs(px-cx)<Math.min(165,w*.38) && py>h*.19 && py<h*.83) ctx.globalAlpha *= .12;
+        ctx.globalAlpha *= 1-age/1.75;
+        const size = 3+speed*5;
+        ctx.save();
+        ctx.translate(px,py);
+        ctx.rotate(age*angle);
+        ctx.fillRect(-size/2,-size/2,size,size);
+        ctx.restore();
+      }
+    });
+    frame = requestAnimationFrame(draw);
+  }
+  draw(start);
+  dialog.addEventListener('close', () => { cancelAnimationFrame(frame); canvas.width = 0; }, {once:true});
+}
+
 function celebratePlan({plan, until, per}) {
   const marks = {
     Starter: ['##.........','.##........','..##.......','...##......','..##.......','.##........','##...######'],
@@ -1523,11 +1594,14 @@ function celebratePlan({plan, until, per}) {
     const delay = plan === 'Starter' ? (x > 4 ? 420 : y * 55)
       : plan === 'Pro' ? x * 48 : (6-y) * 66 + Math.abs(5-x) * 28;
     pixel.style.setProperty('--delay', delay + 'ms');
+    pixel.style.setProperty('--dx', (x-5)*11 + 'vw');
+    pixel.style.setProperty('--dy', (y-3)*19 + 'vh');
     art.append(pixel);
   }));
   $('#reward-title').textContent = plan;
   $('#reward-term').textContent = (per === 'w' ? '7 дней' : '30 дней') + ' · до ' + new Date(until).toLocaleDateString('ru-RU');
   dialog.showModal();
+  planBackdrop(dialog, plan);
 }
 
 function openPlans() {
