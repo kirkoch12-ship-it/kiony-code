@@ -1239,6 +1239,7 @@ await test('A request to create a game invites a browser scenario without requir
   await background.at(-1);
   const { body: generated } = await api('job?id=' + body.jobId, { token });
   assert.equal(generated.status, 'done');
+  assert.match(providerPayload.messages.at(-1).content, /Keep gameplay dominant/);
   assert.match(providerPayload.messages.at(-1).content, /fenced kiony-test JSON array/);
 });
 
@@ -1255,6 +1256,8 @@ await test('Browser review sends the local project, test findings and image in o
   assert.equal(checked.charge.pool, 'plus');
   assert.equal(checked.charge.requests, 1);
   const parts = coarenaRequests.at(-1).messages.at(-1).content;
+  assert.match(parts[0].text, /overlapping controls/);
+  assert.doesNotMatch(parts[0].text, /infer audience/);
   assert.match(parts[0].text, /broken is not defined/);
   assert.match(parts[0].text, /game\.js/);
   assert.deepEqual(parts[1], { type: 'image_url', image_url: { url: content } });
@@ -1850,4 +1853,14 @@ await test('Expired sessions are refused and logout revokes new and legacy token
   assert.equal((await api('me', { token: otherToken })).status, 401);
   assert.equal((await api('logout', { token, body: {} })).status, 200);
   assert.equal((await api('me', { token })).status, 401);
+});
+
+await test('Visual guidance is scoped to design requests', async () => {
+  const { designHint } = await import('../lib/design.mjs');
+  assert.match(designHint('Создай сайт кофейни'), /visual motif/);
+  assert.match(designHint('Improve the layout', true), /touch usability/);
+  assert.match(designHint('Сделай игру про космос'), /HUD/);
+  assert.equal(designHint('Напиши скрипт Python'), '');
+  assert.equal(designHint('Почему сайт не отвечает?'), '');
+  assert.equal(designHint('Исправь ошибку авторизации', true), '');
 });
