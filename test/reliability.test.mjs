@@ -255,6 +255,7 @@ globalThis.fetch = async (input, options = {}) => {
     providerCalls++;
     providerPayload = JSON.parse(options.body);
     providerStarted?.();
+    if (providerMode === 'busy') return Response.json({}, { status: 503 });
     if (providerMode === 'timeout') throw new DOMException('fixture timeout', 'TimeoutError');
     if (providerMode === 'abortable') await new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }));
     if (providerWait) await providerWait;
@@ -424,8 +425,8 @@ await test('The model catalog orders Free by capability and paid pools by output
     assert.deepEqual(models.map(model => model.id), [
       'nemotron-3.5-lightning-free', 'kado-overflow', 'tinsel-alpha', 'flint-v1.1',
       'kado', 'gemini-3.5-flash-lite', 'beam-contributor',
-      'glm-5.2', 'gemini-4-hydrogen', 'gpt-6-luna', 'ergo-1-0', 'gemini-3-8-flash',
-      'ernie-5.5-flash-preview', 'gemma-4-31b-it', 'particle-1',
+      'qwen3.8-27b', 'glm-5.2', 'gemini-4-hydrogen', 'gpt-6-luna', 'ergo-1-0', 'gemini-3-8-flash',
+      'ernie-5.5-flash-preview', 'gemma-4-31b-it', 'deepseek-v4-pro-0813', 'particle-1',
       'mistral-nemo', 'ling-3.0-flash', 'qwen3.7-flash', 'mimo-v2.6-flash',
       'qwen4-35b-a3b', 'claude-haiku-5-5', 'gpt-6-2-sol',
     ]);
@@ -1863,4 +1864,37 @@ await test('Visual guidance is scoped to design requests', async () => {
   assert.equal(designHint('Напиши скрипт Python'), '');
   assert.equal(designHint('Почему сайт не отвечает?'), '');
   assert.equal(designHint('Исправь ошибку авторизации', true), '');
+});
+
+await test('ModelScope direct routes and temporary text failover preserve pools and strip provider fields', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const session = await createSession(db(), 'backup-fixture@example.test');
+  const previous = providerMode;
+  try {
+    process.env.MODELSCOPE_API_KEY = 'scope-test';
+    process.env.KADO_API_KEY = 'kado_live_fixture';
+    kadoRateLimited = true;
+    providerMode = 'busy';
+    for (const [model, pool, upstream] of [
+      ['deepseek-v4-pro-0813', 'pro', 'deepseek-ai/DeepSeek-V4-Pro-0813'],
+      ['qwen3.8-27b', 'plus', 'Qwen/Qwen3.8-27B'],
+      ['kado', 'free', 'deepseek-ai/DeepSeek-V4.1-Flash-1017'],
+      ['qwen4-35b-a3b', 'other', 'Qwen/Qwen4-35B-A3B'],
+    ]) {
+      const { body: { jobId } } = await api('chat', { token: session, body: {
+        model, messages: [{ role: 'user', content: 'Привет' }],
+      } });
+      await background.at(-1);
+      const job = (await api('job?id=' + jobId, { token: session })).body;
+      assert.equal(job.reply, 'Готовый ответ', JSON.stringify(job));
+      assert.deepEqual(job.charge, { pool, requests: 1, tokens: 52, cost: 0 });
+      assert.equal(modelScopeRequests.at(-1).body.model, upstream);
+      assert.equal(modelScopeRequests.at(-1).body.safety_identifier, undefined);
+    }
+  } finally {
+    providerMode = previous;
+    kadoRateLimited = false;
+    delete process.env.MODELSCOPE_API_KEY;
+    delete process.env.KADO_API_KEY;
+  }
 });

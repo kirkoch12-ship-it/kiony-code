@@ -272,7 +272,9 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     ...result, ...(contextReduced && { contextReduced }), ...(reasoningFallback && { reasoningFallback }),
   });
   let quotaKey, quotaId = jobId, pool, charge, previousReasoning, previousReply, dispatched = false;
+  let backupActive = false;
   const settle = async usage => {
+    if (backupActive) usage = { ...usage, nanos: 0 };
     const settled = await settleQuota(store, quotaKey, quotaId, usage);
     if (!settled) return null;
     charge = { ...charge, pool: pool || 'other', requests: (charge?.requests ?? 0) + settled.requests,
@@ -417,7 +419,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
         },
         ...options,
       });
-    async function fetchCompletion(payload, options) {
+    async function fetchPrimary(payload, options) {
       if (!isKado || !payload.reasoning_effort) return sendCompletion(payload, options);
       const { reasoning_effort, ...defaultPayload } = payload;
       if (reasoningFallback) return sendCompletion(defaultPayload, options);
@@ -425,6 +427,25 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       if (!kadoRejectsReasoning(completion.response, completion.result)) return completion;
       reasoningFallback = true;
       return sendCompletion(defaultPayload, options);
+    }
+    // Retry only an explicit rejection before generation. Keep continuations on the same route.
+    async function fetchCompletion(payload, options) {
+      if (!backupActive) {
+        const primary = await fetchPrimary(payload, options);
+        const { response, result } = primary;
+        if (payload !== body || !selected.backup || !PROVIDERS.modelscope.key() || deadline.aborted ||
+            attached?.type === 'image' || browserReview || ![429, 502, 503, 504].includes(response.status) ||
+            result?.choices?.length || result?.usage || result?.interruption) return primary;
+        backupActive = true;
+        if (effort) reasoningFallback = true;
+      }
+      return fetchForChatJob(store, jobKey, email, PROVIDERS.modelscope.base() + '/chat/completions', {
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + PROVIDERS.modelscope.key() },
+        body: { model: selected.backup, messages: payload.messages, max_tokens: payload.max_tokens },
+        deadline, replyLimit, reasoningLimit: reasoningAllowance, ...options,
+        estimateUsage: (...args) => ({ ...(options?.estimateUsage || estimateUsage)(...args), nanos: 0 }),
+        mayPublish: (_, id) => id === selected.backup,
+      });
     }
     let { response, result } = await fetchCompletion(body, { reserveAnswerTime: Boolean(reservation.followUpInput) });
     const first = result?.choices?.[0];
@@ -480,9 +501,12 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const partialFlash = isFlashLite && result?.interruption;
     const report = result?.interruption && !partialFlash ? { cost: result.usage?.cost } : result?.usage;
     const usage = reportedUsage(report, substitution ? substitution.model : selected, checksModelIdentity);
+    if (backupActive) usage.nanos = 0;
     const billedTokens = partialFlash ? confirmedTokens(usage) : usage.tokens;
     const providerError = result?.error?.message;
-    const unavailable = selected.provider === 'comet' && (
+    const scopeRejected = (backupActive || selected.provider === 'modelscope') &&
+      [400, 500, 502, 504].includes(response.status) && !result?.choices?.length;
+    const unavailable = scopeRejected || selected.provider === 'comet' && (
       (response.status === 503 && result?.error?.code === 'model_not_found') ||
       (typeof providerError === 'string' && providerError.startsWith('The requested model is temporarily unavailable.'))
     );
@@ -510,6 +534,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       return;
     }
     if (unavailable || !response.ok || result?.error) {
+      if (scopeRejected) throw new Error('Модель временно недоступна. Выбери другую через /models.');
       if (isGemini && response.status === 503) {
         const googleStatus = result?.error?.status;
         console.warn('Kiony Code Gemini HTTP 503', /^[A-Z_]{1,32}$/.test(googleStatus ?? '') ? googleStatus : 'UNKNOWN');
@@ -527,7 +552,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       if (response.status === 400 || response.status === 422) throw new Error('Модель отклонила запрос. Попробуй сократить сообщение или проверить вложение.');
       throw new Error('Не удалось получить ответ модели. Попробуй чуть позже.');
     }
-    if (substitution || (checksModelIdentity && result?.model !== requestedModel)) throw new Error('Ответ получен от другой модели. Попробуй ещё раз или выбери другую через /models.');
+    if (substitution || (backupActive && result?.model !== selected.backup) || (checksModelIdentity && result?.model !== requestedModel)) throw new Error('Ответ получен от другой модели. Попробуй ещё раз или выбери другую через /models.');
 
     const choice = result?.choices?.[0];
     const content = choice?.message?.content;
@@ -630,7 +655,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       const additional = await settle({ ...actual,
         ...(partialFlash && { tokens: confirmedTokens(actual) }),
         rejected: REJECTION_STATUSES.has(continued.response.status) && actual.tokens === undefined && actual.nanos === undefined });
-      if (!additional || additional.exceeded || !continued.response.ok || replacement || part?.error
+      if ((backupActive && part?.model !== selected.backup) || !additional || additional.exceeded || !continued.response.ok || replacement || part?.error
           || (checksModelIdentity && part?.model !== requestedModel)) {
         continuationStop = additional?.exceeded ? 'provider-usage' : 'provider';
         break;
