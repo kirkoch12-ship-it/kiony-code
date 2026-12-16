@@ -272,15 +272,15 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .reasoning-on,.reasoning-minimal{color:#a0d9ba}
 .reasoning-low{color:#8bd6dc}
 .reasoning-medium{color:#a7c1ff}
-.reasoning-high{color:#cbb5ff}
-.reasoning-xhigh{color:#ffadcc}
+.reasoning-high{color:#cbb5ff;--flash:#ab88ff}
+.reasoning-xhigh{color:#ffadcc;--flash:#ff669f}
 .reasoning-max{color:#f5ce72}
 @media (prefers-reduced-motion:no-preference){
   .reasoning-flash{display:inline-block;animation:reasoning-flash 700ms ease-out}
 }
 @keyframes reasoning-flash{
   0%{opacity:.65;text-shadow:none}
-  35%{opacity:1;text-shadow:0 0 12px #ffcb57}
+  35%{opacity:1;text-shadow:0 0 12px var(--flash,#ffcb57)}
   100%{text-shadow:none}
 }
 #inbox .reasoning-burst{
@@ -313,6 +313,55 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
   0%{opacity:0;transform:scale(.85)}
   18%,68%{opacity:1;transform:scale(1)}
   100%{opacity:0;transform:scale(1.06)}
+}
+.burst-high,.burst-xhigh{
+  display:grid;place-items:center;background:radial-gradient(ellipse at center,var(--halo),#1b1b1b 72%);
+  animation:burst-fade var(--duration) ease both;
+}
+.burst-high{--duration:1.2s;--halo:#35255b;color:#cbb5ff}
+.burst-xhigh{--duration:1.55s;--halo:#52203b;color:#ffadcc}
+.burst-title{
+  grid-area:1/1;position:relative;font:900 22px/1 monospace;letter-spacing:.17em;padding-left:.17em;
+  text-shadow:0 0 12px var(--flash),0 1px 3px #111;
+}
+.burst-high .burst-title{animation:high-rise 1.2s ease both}
+.burst-high .burst-wing{grid-area:1/1;display:grid;gap:1px;transform:translateX(-65px)}
+.burst-high .burst-wing + .burst-wing{transform:translateX(65px)}
+.burst-wing i{
+  width:16px;height:8px;clip-path:polygon(0 65%,50% 0,100% 65%,100% 100%,50% 38%,0 100%);
+  background:currentColor;animation:high-lift .58s ease-out 2 both;
+}
+.burst-wing i:first-child{animation-delay:.16s}
+.burst-wing i:nth-child(2){animation-delay:.08s}
+.burst-xhigh .burst-title{animation:xhigh-focus 1.55s ease both}
+.burst-orbit{
+  grid-area:1/1;width:min(200px,78%);height:32px;border-radius:50%;
+  background:conic-gradient(from 90deg,#fff,transparent 18%,transparent 30%,#ff78ae 49%,#fff 50%,transparent 68%,transparent 80%,#ff78ae);
+  mask:radial-gradient(ellipse closest-side,transparent 90%,#000 97%);
+  animation:xhigh-orbit 1.55s cubic-bezier(.19,.68,.36,1) both;
+}
+.burst-orbit + .burst-orbit{scale:-1 1;animation-delay:65ms}
+@keyframes burst-fade{0%,100%{opacity:0}12%,77%{opacity:1}}
+@keyframes high-rise{
+  0%,8%{opacity:0;transform:translateY(14px)}
+  29%,74%{opacity:1;transform:translateY(0)}
+  100%{opacity:0;transform:translateY(-10px)}
+}
+@keyframes high-lift{
+  0%{opacity:0;transform:translateY(8px)}
+  45%{opacity:1;color:white}
+  100%{opacity:.22;transform:translateY(-6px)}
+}
+@keyframes xhigh-focus{
+  0%,12%{opacity:0;transform:scale(1.6);letter-spacing:.45em}
+  34%,76%{opacity:1;transform:scale(1);letter-spacing:.17em}
+  100%{opacity:0;transform:scale(.85)}
+}
+@keyframes xhigh-orbit{
+  0%{transform:scale(.15) rotate(-110deg)}
+  40%{transform:scale(1) rotate(14deg)}
+  75%{transform:scale(1.09) rotate(8deg)}
+  100%{opacity:0;transform:scale(1.55) rotate(0)}
 }
 @media(prefers-reduced-motion:reduce){.reasoning-burst{display:none}}
 .reply-charge{margin-top:6px;font-size:.85em;color:#adc9f9}
@@ -972,7 +1021,7 @@ function drawLine(m, shownReasoning) {
   if (m.cls === 'history') renderChatHistory(d);
   if (m.reasoningLevel) {
     const label = el('span', reasoningClass(m.reasoningLevel), reasoningLabels[m.reasoningLevel]);
-    if (m.reasoningLevel === 'max') label.classList.add('reasoning-flash');
+    if (['high', 'xhigh', 'max'].includes(m.reasoningLevel)) label.classList.add('reasoning-flash');
     d.append(label);
   }
   if (m.modelName) d.append(el('span', 'model-accent tier-' + m.modelTier, m.modelName));
@@ -1511,15 +1560,27 @@ function preferredReasoning(selected) {
   return selected.reasoningLevels?.includes(saved) ? saved : selected.reasoningDefault || 'auto';
 }
 
-function playReasoningBurst() {
+function playReasoningBurst(level) {
   const inbox = $('#inbox');
   inbox.querySelector('.reasoning-burst')?.remove();
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const burst = el('span', 'reasoning-burst');
+  if (!['high', 'xhigh', 'max'].includes(level) || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const burst = el('span', 'reasoning-burst burst-' + level);
   burst.setAttribute('aria-hidden', 'true');
-  const title = el('span', 'reasoning-max-title', 'MAX');
-  burst.append(el('span', 'reasoning-rays reasoning-rays-left'), el('span', 'reasoning-rays'), title);
-  title.addEventListener('animationend', () => burst.remove(), { once: true });
+  if (level === 'max') {
+    burst.append(el('span', 'reasoning-rays reasoning-rays-left'), el('span', 'reasoning-rays'));
+  } else if (level === 'high') {
+    const wing = el('span', 'burst-wing');
+    wing.append(el('i'), el('i'), el('i'));
+    burst.append(wing, wing.cloneNode(true));
+  } else {
+    burst.append(el('span', 'burst-orbit'), el('span', 'burst-orbit'));
+  }
+  const title = el('span', level === 'max' ? 'reasoning-max-title' : 'burst-title reasoning-' + level, level.toUpperCase());
+  burst.append(title);
+  const end = level === 'max' ? title : burst;
+  const cleanup = event => { if (event.target === end) burst.remove(); };
+  end.addEventListener('animationend', cleanup);
+  end.addEventListener('animationcancel', cleanup);
   inbox.append(burst);
 }
 
@@ -1539,7 +1600,7 @@ function openReasoning(selected) {
         reasoningPreferences.set(key, level);
         try { localStorage.setItem(key, level); } catch {}
         closeM();
-        if (level === 'max') playReasoningBurst();
+        playReasoningBurst(level);
         const line = { cls: 'sys', text: 'Рассуждения · ', reasoningLevel: level };
         logLines.push(line);
         drawLine(line);
