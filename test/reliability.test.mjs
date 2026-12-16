@@ -1911,3 +1911,13 @@ await test('Extra codes preserve existing codes and use 7 or 30 days', async () 
     assert.ok(result.until >= before + days * 864e5 && result.until <= Date.now() + days * 864e5);
   }
 });
+
+await test('Only the owner can list codes and both legacy and claimed entries disappear', async () => {
+  assert.equal((await api('owner/codes', { body: {} })).status, 403);
+  assert.equal((await api('owner/codes', { token, body: {} })).status, 403);
+  const { availableCodes } = await import('../lib/redemption.mjs');
+  const store = { list: async ({ prefix }) => ({ blobs: ['USED','OLD'].map(code => ({ key: prefix + code })) }) };
+  assert.deepEqual(await availableCodes(store, '{"A":"1:w","OLD":"2:m"}','{"USED":"3:w","A":"2:m","B":"3:m"}'), [
+    { code: 'A', plan: 'Starter', days: 7 }, { code: 'B', plan: 'Ultra', days: 30 },
+  ]);
+});

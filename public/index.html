@@ -423,42 +423,32 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
   #fitting{height:100px;margin:5px 0}
   #pet-edit{bottom:-12px;right:-5px}
 }
-#reward{--light:var(--tier-accent);width:min(360px,92vw);max-width:none;max-height:92dvh;overflow:auto;padding:0;border:1px solid color-mix(in srgb,var(--light) 36%,#252525);border-radius:20px;background:#19191c;color:#fff;text-align:center;font:inherit;box-shadow:0 24px 80px #000a}
-#reward::backdrop{background:#08080bc9;backdrop-filter:blur(5px)}
-#reward .ticket{padding:22px;background:radial-gradient(ellipse 80% 55% at 50% 29%,color-mix(in srgb,var(--light) 19%,transparent),transparent)}
-.ticket small{color:var(--light);text-transform:uppercase;letter-spacing:2px;font-size:11px;font-weight:bold}
-.ticket h2{font:700 36px/1.1 system-ui;margin:0 0 10px;letter-spacing:-1px}
-.ticket p{color:#c7c4cc;font-size:13px;margin:0 0 20px}
-.ticket button{width:100%;background:var(--light);padding:13px;border-radius:10px}
-.ticket button:focus-visible{outline:2px solid white;outline-offset:3px}
-.prize{height:clamp(122px,23dvh,174px);display:grid;place-items:center;color:var(--light);position:relative;overflow:hidden}
-.prize>*{grid-area:1/1}
-.prize svg{width:88px;filter:drop-shadow(0 0 13px color-mix(in srgb,currentColor 45%,transparent))}
-.prize i{width:120px;height:120px;border-radius:50%;border:1px solid currentColor;opacity:.23}
-.prize i+i{transform:scale(.86)}
-.tier-medium .prize i{height:54px;width:176px;transform:rotate(32deg);opacity:.6}
-.tier-medium .prize i+i{transform:rotate(-32deg)}
-.tier-medium .prize i:before{content:"";display:block;margin:-3px auto;width:6px;height:6px;background:white;border-radius:50%;box-shadow:0 0 9px currentColor}
-.prize b{position:absolute;width:6px;height:6px;transform:rotate(var(--a)) translateY(-72px);background:currentColor;clip-path:polygon(50% 0,64% 36%,100% 50%,64% 64%,50% 100%,36% 64%,0 50%,36% 36%  )}
-.tier-high .prize b{width:11px;height:11px;background:#ffe4c5}
+#reward{width:min(370px,92vw);max-width:none;max-height:90dvh;padding:0;border:1px solid #494949;border-radius:11px;background:#1c1c1c;color:#eee;font:inherit;text-align:left;box-shadow:0 18px 50px #0007}
+#reward::backdrop{background:#080808b5}
+.ticket{padding:20px}
+.ticket small{font-size:13px;color:#9bddab}
+.ticket small::before{content:'✓ ';font-weight:bold}
+.ticket h2{font-size:30px;line-height:1.2;margin:0}
+.ticket p{color:#bdbdbd;font-size:13px;margin:8px 0 20px}
+.ticket button{width:100%;background:#e7e5e1;padding:11px;border-radius:6px}
+.ticket button:focus-visible{outline:2px solid var(--tier-accent);outline-offset:3px}
+.ticket-head{display:flex;align-items:center;gap:16px;margin:20px 0 0;padding-top:18px;border-top:1px solid #373737}
+.prize{display:grid;grid-template-columns:repeat(11,4px);grid-auto-rows:4px;gap:1px;color:var(--tier-accent)}
+.prize i{background:currentColor}
 @media(prefers-reduced-motion:no-preference){
-  #reward[open]{animation:ticket-in .36s ease-out}
-  .ticket h2{animation:ticket-in .48s .24s both}
-  .tier-low .prize svg{animation:launch-star 1s ease-out}
-  .tier-low .prize i{animation:gold-wave 1.4s ease-out 2}
-  .tier-low .prize i+i{animation-delay:.28s}
-  .tier-medium .prize i{animation:pro-orbit 2.4s ease-in-out 2}
-  .tier-medium .prize i+i{animation-direction:reverse}
-  .tier-high .prize svg{animation:crown-drop 1s ease-out}
-  .prize b{animation:ticket-stars 1.45s ease-out var(--lag) 2 both}
-  .tier-high .prize b{animation-iteration-count:3}
+  #reward[open]{animation:ticket-in .23s ease-out}
+  .ticket h2{animation:ticket-in .28s .1s both}
+  .prize i{animation:pixel-print .22s ease-out var(--delay) both}
+  .tier-medium .prize i{animation-name:pixel-slide}
+  .tier-high .prize i{animation-name:pixel-rise;animation-duration:.46s}
 }
-@keyframes ticket-in{from{opacity:0;transform:translateY(12px) scale(.96)}}
-@keyframes launch-star{from{transform:translateY(95px) rotate(-42deg)}60%{transform:translateY(-8px)}}
-@keyframes gold-wave{from{scale:.42;opacity:1}to{scale:1.38;opacity:0}}
-@keyframes pro-orbit{to{rotate:360deg}}
-@keyframes crown-drop{from{transform:translateY(-93px) rotate(-18deg)}55%{transform:translateY(6px)}72%{transform:translateY(-5px)}}
-@keyframes ticket-stars{0%{opacity:0;transform:rotate(var(--a)) translateY(-32px) scale(.25)}40%{opacity:1}100%{opacity:0;transform:rotate(var(--a)) translateY(-108px) scale(.6)}}
+@keyframes ticket-in{from{opacity:0;transform:translateY(6px)}}
+@keyframes pixel-print{from{opacity:0}45%{background:#fff}}
+@keyframes pixel-slide{from{opacity:0;transform:translateX(-10px)}}
+@keyframes pixel-rise{from{opacity:0;transform:translateY(9px)}60%{transform:translateY(-2px);background:white}}
+.stock-line{display:flex;align-items:center;gap:6px;margin:6px 0}
+.stock-line code{flex:1;overflow-wrap:anywhere;font-size:13px;user-select:all}
+.stock-title{color:var(--tier-accent);margin:15px 0 6px}
 </style>
 </head>
 <body>
@@ -575,8 +565,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 <dialog id="reward" aria-labelledby="reward-title" aria-describedby="reward-term">
   <form method="dialog" class="ticket">
     <small>Подписка активирована</small>
-    <div class="prize" aria-hidden="true"></div>
-    <h2 id="reward-title"></h2>
+    <div class="ticket-head"><div class="prize" aria-hidden="true"></div><h2 id="reward-title"></h2></div>
     <p id="reward-term"></p>
     <button>Продолжить</button>
   </form>
@@ -1465,9 +1454,11 @@ async function clearChat() {
   say('sys', 'Чат очищен.');
 }
 
-function closeM() { $('#mask').hidden = true; }
+let modalCleanup;
+function closeM() { modalCleanup?.(); modalCleanup = undefined; $('#mask').hidden = true; }
 
 function modal(title, build) {
+  modalCleanup?.(); modalCleanup = undefined;
   const box = $('#modal');
   box.innerHTML = '';
   box.append(el('h3', null, title));
@@ -1516,22 +1507,24 @@ function openModels() {
 
 function celebratePlan({plan, until, per}) {
   const marks = {
-    Starter: 'M50 7 Q55 44 92 50 Q55 56 50 93 Q45 56 8 50 Q45 44 50 7Z',
-    Pro: 'M58 8 19 57H45L39 92 81 41H54Z',
-    Ultra: 'M12 29 34 46 50 17 66 46 88 29 78 70H22ZM24 78H76V84H24Z',
+    Starter: ['##.........','.##........','..##.......','...##......','..##.......','.##........','##...######'],
+    Pro: ['##...##....','.##...##...','..##...##..','...##...##.','..##...##..','.##...##...','##...##....'],
+    Ultra: ['.....#.....','#...###...#','##.#####.##','###########','.#########.','...........','.#########.'],
   };
   if (!Object.hasOwn(marks, plan) || until <= Date.now()) return;
   const dialog = $('#reward');
   dialog.className = 'tier-' + planTiers[plan];
   const art = dialog.querySelector('.prize');
-  art.innerHTML = '<i></i><i></i><svg viewBox="0 0 100 100"><path fill="currentColor" stroke="#fff4df" stroke-width="2" stroke-linejoin="round" d="' + marks[plan] + '"/></svg>';
-  const count = plan === 'Ultra' ? 32 : 14;
-  for (let i = 0; i < count; i++) {
-    const star = el('b');
-    star.style.setProperty('--a', i * 360 / count + 'deg');
-    star.style.setProperty('--lag', (.25 + i % 5 * .09) + 's');
-    art.append(star);
-  }
+  art.replaceChildren();
+  marks[plan].forEach((row, y) => [...row].forEach((dot,x) => {
+    if (dot !== '#') return;
+    const pixel = el('i');
+    pixel.style.gridArea = (y+1) + ' / ' + (x+1);
+    const delay = plan === 'Starter' ? (x > 4 ? 420 : y * 55)
+      : plan === 'Pro' ? x * 48 : (6-y) * 66 + Math.abs(5-x) * 28;
+    pixel.style.setProperty('--delay', delay + 'ms');
+    art.append(pixel);
+  }));
   $('#reward-title').textContent = plan;
   $('#reward-term').textContent = (per === 'w' ? '7 дней' : '30 дней') + ' · до ' + new Date(until).toLocaleDateString('ru-RU');
   dialog.showModal();
@@ -1577,6 +1570,55 @@ function openPlans() {
     box.append(el('div', 'row', 'На всех тарифах доступны история чатов, загрузка текстовых файлов, скачивание кода из ответов и анализ картинок в моделях с меткой «Картинки». Уровень рассуждений можно менять у поддерживаемых моделей.'));
     box.append(el('div', 'hintp', 'Когда история заполнена, новый чат заменяет самый старый незакреплённый.'));
     box.append(el('div', 'hintp', 'Купить подписку: напиши @kionylixe в Telegram. После оплаты введи полученный код командой /code КОД.'));
+  });
+}
+
+function openCodes() {
+  modal('Свободные коды', box => {
+    const notice = el('div', 'hintp', 'Загружаю…');
+    const result = el('div');
+    const update = el('button', 'g', 'Обновить');
+    box.append(notice, update, result);
+    let last;
+    async function load() {
+      if (update.disabled || !result.isConnected || document.hidden) return;
+      update.disabled = true;
+      try {
+        const { codes } = await call('/owner/codes', {});
+        if (!result.isConnected) return;
+        notice.textContent = codes.length ? 'Доступно · ' + codes.length : 'Свободных кодов нет';
+        const snapshot = JSON.stringify(codes);
+        if (last === snapshot) return;
+        last = snapshot;
+        result.replaceChildren();
+        for (const plan of ['Starter','Pro','Ultra']) for (const days of [7,30]) {
+          const items = codes.filter(item => item.plan === plan && item.days === days);
+          if (!items.length) continue;
+          result.append(el('div', 'stock-title tier-' + planTiers[plan], plan + ' · ' + days + ' дней · ' + items.length + ' шт.'));
+          for (const { code } of items) {
+            const row = el('div', 'stock-line');
+            const copy = el('button','g','Копировать');
+            copy.onclick = async () => {
+              try {
+                await navigator.clipboard.writeText(code);
+                copy.textContent = 'Скопировано';
+                setTimeout(() => { copy.textContent = 'Копировать'; }, 1400);
+              } catch { notice.textContent = 'Выдели код и скопируй вручную.'; }
+            };
+            row.append(el('code', null, code), copy);
+            result.append(row);
+          }
+        }
+      } catch {
+        last = undefined;
+        result.replaceChildren();
+        notice.textContent = 'Не удалось загрузить коды. Нажми «Обновить».';
+      } finally { update.disabled = false; }
+    }
+    update.onclick = load;
+    const timer = setInterval(load, 15000);
+    modalCleanup = () => { clearInterval(timer); box.replaceChildren(); };
+    load();
   });
 }
 
@@ -1648,7 +1690,9 @@ function openSettings() {
     if (st.ownerPanel) {
       const accounts = el('button', 'tbtn', 'Аккаунты и расход за сегодня');
       accounts.onclick = openOwnerAccounts;
-      box.append(accounts);
+      const codes = el('button', 'tbtn', 'Свободные коды');
+      codes.onclick = openCodes;
+      box.append(accounts, codes);
     }
 
   });

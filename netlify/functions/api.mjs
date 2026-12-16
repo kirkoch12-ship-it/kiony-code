@@ -11,7 +11,7 @@ import { googleAuthConfig, verifiedGoogleAccount } from '../../lib/google-auth.m
 import { dailyUsage } from '../../lib/quota.mjs';
 import { db, StorageConfigurationError } from '../../lib/store.mjs';
 import { createSession, revokeSession, sessionEmail } from '../../lib/sessions.mjs';
-import { redeemCode } from '../../lib/redemption.mjs';
+import { redeemCode, availableCodes } from '../../lib/redemption.mjs';
 import { cancelChatJob, chatRuntimeMs, finishChatJob, getChatJob } from '../../lib/chat-jobs.mjs';
 import { chatHistory } from '../../lib/history.mjs';
 import { browserCheckCooldownMs, browserCheckInput, browserCheckUsage, reserveBrowserCheck, runBrowserCheck } from '../../lib/browser-check.mjs';
@@ -431,6 +431,11 @@ async function handleAuth(req, path, clientIp) {
 
 export async function handleApi(req, path, startChat = startNetlifyChat, clientIp) {
   try {
+    if (path === '/api/owner/codes' && req.method === 'POST') {
+      if (await userOf(req) !== ownerEmail) return json(403, { error: 'Нет доступа' });
+      const codes = await availableCodes(db(), process.env.CODE_LIST, process.env.CODE_LIST_2);
+      return json(200, { codes });
+    }
     if (path === '/api/owner/accounts' && req.method === 'POST') return await ownerAccounts(req);
     if (path === '/api/auth' || path.startsWith('/api/auth/')) return await handleAuth(req, path, clientIp);
     if (path === '/api/logout' && req.method === 'POST') return await logout(req);
