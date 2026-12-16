@@ -5,6 +5,16 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>Kiony Code — ИИ-чат для программирования</title>
 <meta name="description" content="Kiony Code помогает писать и отлаживать код, создавать HTML-сайты и игры. Выбирай ИИ-модель и проверяй готовые проекты в браузере со скриншотами.">
+<link rel="icon" type="image/png" href="/icon.png">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://kiony-code-pi.vercel.app/">
+<meta property="og:title" content="Kiony Code — ИИ-чат для программирования">
+<meta property="og:description" content="Создавай сайты и игры в чате. Проверяй результат в браузере и скачивай готовые файлы.">
+<meta property="og:image" content="https://kiony-code-pi.vercel.app/share.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Kiony Code — создавай сайты и игры в чате">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="canonical" href="https://kiony-code-pi.vercel.app/">
 <meta name="google-site-verification" content="e46FWe0AAHsefjO9v1wNXm83zj5wmdSSpWIV_VNdL6g" />
 <script>
@@ -172,9 +182,6 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 #menu div{padding:7px 10px;cursor:pointer;display:flex;gap:14px}
 #menu div:hover{background:#2c2c2c}
 #menu span{color:#8a8a8a}
-@media (max-height:520px) {
-  body:has(#menu:not([hidden])) #head{display:none}
-}
 #inbox{position:relative;flex-shrink:0;margin:8px 12px 0;border:1px solid #3a3a3a;border-radius:10px;padding:9px 12px;display:flex;gap:8px;align-items:center}
 #attachment-bar{flex-shrink:0;margin:4px 12px 0;padding:4px 8px;border:1px solid #3a3a3a;border-radius:7px;display:flex;align-items:center;gap:8px;font-size:12px}
 .attachment-photo{display:block;max-width:100%;max-height:240px;border-radius:7px;margin-top:6px}.attachment-photo.draft{width:54px;height:46px;object-fit:cover;margin:0}
@@ -311,6 +318,26 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .reply-charge{margin-top:6px;font-size:.85em;color:#adc9f9}
 .reply-charge.quota-free{color:#88e6ab}
 .reply-charge.quota-plus{color:#ddc7ff}
+#auth>*{flex-shrink:0}
+#quota-open{display:none}
+@media(max-width:760px){
+  #em,#pw,#in{font-size:16px}
+}
+@media(max-height:760px),(max-width:359px){
+  #head{margin:6px 8px 0;padding:8px 10px;gap:9px;max-height:34dvh;overflow-y:auto;flex:none}
+  #head .mascot{flex-basis:56px;width:56px;height:56px}
+  #h2,#head [data-secondary],#head .version{display:none}
+  #quota-open{display:inline-block;float:right;margin:-3px 0 0 3px;padding:4px 7px;color:#efb76d;font-size:12px}
+  #head .info{font-size:13px}
+}
+@media(max-height:520px){
+  #head{display:none}
+  #menu{max-height:42dvh}
+  #status{padding:3px 12px;gap:3px}
+}
+@media(max-height:760px),(max-width:620px){
+  body:has(#menu:not([hidden])) #head{display:none}
+}
 </style>
 </head>
 <body>
@@ -387,7 +414,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
   </svg>
   </button>
   <div class="info">
-    <div><b>Kiony Code</b> <span class="s">v1.0</span></div>
+    <div><button id="quota-open" class="g" type="button">Все лимиты</button><b>Kiony Code</b> <span class="s version">v1.0</span></div>
     <div id="h1" class="s"></div>
     <div id="h2" class="s"></div>
     <div id="h4" class="s" hidden></div>
@@ -1260,6 +1287,10 @@ function renderHead() {
   if (!st) return;
   const selected = st.models.find(m => m.id === model);
   const modelName = selected?.name || model;
+  const pool = selected?.free ? 'free' : selected?.plus ? 'plus' : selected?.pro ? 'pro' : 'other';
+  for (const [key, [selector]] of Object.entries(quotaFields)) {
+    $(selector).toggleAttribute('data-secondary', key !== pool);
+  }
   $('#h1').replaceChildren(`${st.planName} · `, el('span', selected ? 'model-accent tier-' + modelTier(selected) : null, modelName));
   $('#h2').textContent = st.email;
   renderQuotaCounters();
@@ -1553,6 +1584,24 @@ window.addEventListener('online', () => {
 let authMode = '';
 let authPending = false;
 let authConfig;
+let configLoading;
+
+function loadAuthConfig() {
+  if (configLoading) return configLoading;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  configLoading = call('/auth/config', undefined, controller.signal).then(config => {
+    if (typeof config?.workos !== 'boolean') throw new Error();
+    authConfig = config;
+    renderAuth();
+  }).catch(() => {
+    throw new Error('Не удалось подключиться. Проверь интернет и нажми «Получить код на почту» ещё раз.');
+  }).finally(() => {
+    clearTimeout(timer);
+    configLoading = undefined;
+  });
+  return configLoading;
+}
 let challengeId;
 let pendingEmail;
 let passwordLogin = false;
@@ -1574,9 +1623,9 @@ function renderAuth() {
   $('#auth-back').hidden = $('#em').hidden = !authMode;
   $('#choose-password').hidden = authMode !== 'login' || passwordLogin;
   $('#pw').hidden = !passwordStep;
-  $('#pw').readOnly = registering && Boolean(challengeId);
+  $('#pw').readOnly = authPending || registering && Boolean(challengeId);
   $('#login').hidden = !passwordLogin;
-  $('#workos-send').hidden = !authMode || !(authConfig?.workos || registering && authConfig?.emailRegistration);
+  $('#workos-send').hidden = !authMode || Boolean(authConfig && !authConfig.workos && !registering);
   $('#workos-send').textContent = challengeId ? 'Отправить код ещё раз' : 'Получить код на почту';
   $('#otp').hidden = $('#workos-verify').hidden = !challengeId;
 }
@@ -1613,6 +1662,13 @@ async function submitAuth(method) {
   $('#em').readOnly = true;
   $('#pw').readOnly = true;
   try {
+    if (method !== 'password') {
+      showAuthStatus(verify ? 'Проверяем код…' : 'Запрашиваем код…', true);
+      if (!authConfig || registering && !authConfig.workos && !authConfig.emailRegistration) await loadAuthConfig();
+      if (!authConfig.workos && !(registering && authConfig.emailRegistration)) {
+        throw new Error(registering ? 'Регистрация временно недоступна. Попробуй позже.' : 'Код недоступен. Войди с паролем.');
+      }
+    }
     const legacy = method === 'password' || registering && !authConfig?.workos;
     const result = legacy
       ? await call('/auth', { action: registering ? 'register' : 'login', email, password, verificationCode: code })
@@ -1672,6 +1728,15 @@ function quotaText(pool, detailed = false) {
   if (estimated) line += ' ≈ — предварительный расход.';
   return line;
 }
+
+$('#quota-open').onclick = () => modal('Дневные лимиты', box => {
+  box.append(el('div', 'hint', st.email));
+  for (const pool of Object.keys(quotaFields)) {
+    const text = quotaText(pool);
+    if (text) box.append(el('div', 'row msg quota-' + pool, text));
+  }
+  box.querySelector('.hint').style.overflowWrap = 'anywhere';
+});
 
 function renderQuotaCounters() {
   for (const [pool, [selector]] of Object.entries(quotaFields)) {
@@ -1944,7 +2009,7 @@ async function requestChat(payload, currentRun, selected, onProgress) {
     const query = '?id=' + encodeURIComponent(jobId);
     const deadline = Date.now() + (waitMs || 315000);
     let res;
-    let nextUsagePoll = 0;
+    let nextUsagePoll = 0, pollFailures = 0;
     for (;;) {
       if (!currentRun.cancelRequested || res?.cancelRequested) await sleep(850);
       const cancelling = currentRun.cancelRequested && !res?.cancelRequested;
@@ -1952,9 +2017,12 @@ async function requestChat(payload, currentRun, selected, onProgress) {
       try {
         const usageQuery = query + (withUsage ? '&usage=1' : '');
         res = cancelling ? await call('/job/cancel' + usageQuery, {}) : await call('/job' + usageQuery);
+        pollFailures = 0;
       } catch (error) {
-        if (!cancelling || error.status === 401 || Date.now() > deadline) throw error;
-        await sleep(1500);
+        // Повторяем только чтение уже созданного задания, без новой генерации.
+        const transient = error instanceof TypeError || error.status === 408 || error.status === 429 || error.status >= 500;
+        if (error.status === 401 || Date.now() > deadline || (!cancelling && (!transient || ++pollFailures > 3))) throw error;
+        await sleep(cancelling ? 1500 : 500 * 2 ** pollFailures);
         continue;
       }
       if (withUsage) nextUsagePoll = Date.now() + 1600;
@@ -2424,7 +2492,7 @@ $('#inbox').addEventListener('submit', e => {
   if (!startRun(t)) input.value = draft;
 });
 
-call('/auth/config').then(config => { authConfig = config; renderAuth(); }).catch(() => {});
+loadAuthConfig().catch(() => {}); // Повторим при запросе кода.
 if (token) enter().catch(error => { if (error.status !== 401) showAuthStatus(error.message); });
 </script>
 </body>
