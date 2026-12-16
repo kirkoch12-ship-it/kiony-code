@@ -36,7 +36,6 @@ let requestyCompletion;
 let requestyTrial = false;
 const kiloModels = [
   'baidu/ernie-5.5-flash-preview:free', 'particle-ai/particle-1:free',
-  'meta/muse-ember-1.1:free',
 ];
 let kiloPrice = '0';
 let kiloTrialModel;
@@ -424,7 +423,7 @@ await test('The model catalog orders Free by capability and paid pools by output
     const { models } = (await api('me', { token })).body;
     assert.deepEqual(models.map(model => model.id), [
       'nemotron-3.5-lightning-free', 'kado-overflow', 'tinsel-alpha', 'flint-v1.1',
-      'kado', 'gemini-3.5-flash-lite', 'muse-ember-1.1', 'beam-contributor',
+      'kado', 'gemini-3.5-flash-lite', 'beam-contributor',
       'glm-5.2', 'gemini-4-hydrogen', 'gpt-6-luna', 'ergo-1-0', 'gemini-3-8-flash',
       'ernie-5.5-flash-preview', 'gemma-4-31b-it', 'particle-1',
       'mistral-nemo', 'ling-3.0-flash', 'qwen3.7-flash', 'mimo-v2.6-flash',
@@ -437,8 +436,14 @@ await test('The model catalog orders Free by capability and paid pools by output
   }
 });
 
-const pausedModels = ['gemini-3-8-flash', 'gpt-6-luna', 'ergo-1-0', 'tinsel-alpha', 'ernie-5.5-flash-preview', 'particle-1'];
-await test('Paused models are visible but cannot start generation or consume quota', async () => {
+const pausedModels = ['glm-5.2', 'gemini-4-hydrogen', 'gemini-3-8-flash', 'gpt-6-luna', 'ergo-1-0', 'tinsel-alpha', 'ernie-5.5-flash-preview', 'particle-1'];
+await test('Paused models are visible but cannot start generation or consume quota', async (t) => {
+  const previousKey = process.env.MODELSCOPE_API_KEY;
+  process.env.MODELSCOPE_API_KEY = 'catalog-fixture';
+  t.after(() => {
+    if (previousKey === undefined) delete process.env.MODELSCOPE_API_KEY;
+    else process.env.MODELSCOPE_API_KEY = previousKey;
+  });
   const { createSession } = await import('../lib/sessions.mjs');
   const token = await createSession(db(), 'paused-models@example.test');
   const before = (await api('me', { token })).body;
@@ -518,7 +523,7 @@ await test('Gemini Hydrogen uses the Google key, image input, reasoning and the 
   }
 });
 
-await test('New Free models send verified upstream IDs and respect provider limits', async () => {
+await test('Trial-only endpoints are blocked and Flash-Lite uses Free quota', async () => {
   const { createSession } = await import('../lib/sessions.mjs');
   const token = await createSession(db(), 'new-free-models@example.test');
   const oldKey = process.env.GEMINI_API_KEY;
@@ -532,15 +537,9 @@ await test('New Free models send verified upstream IDs and respect provider limi
     return (await api('job?id=' + body.jobId, { token })).body;
   };
   try {
-    const muse = await start('muse-ember-1.1');
-    assert.equal(muse.status, 'done');
-    assert.equal(muse.charge.pool, 'free');
-    assert.equal(kiloRequests.at(-1).body.model, 'meta/muse-ember-1.1:free');
-    assert.deepEqual(kiloRequests.at(-1).body.reasoning, { effort: 'minimal' });
-
-    kiloTrialModel = 'meta/muse-ember-1.1:free';
+    kiloTrialModel = kiloModels[0];
     const count = kiloRequests.length;
-    assert.match((await start('muse-ember-1.1')).error, /только для пробного использования/);
+    assert.match((await start('ernie-5.5-flash-preview')).error, /только для пробного использования/);
     assert.equal(kiloRequests.length, count);
 
     const gemini = await start('gemini-3.5-flash-lite');
