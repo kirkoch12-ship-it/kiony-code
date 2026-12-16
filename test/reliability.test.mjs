@@ -1509,7 +1509,7 @@ await test('Code activation recovers a failed account write and repeat use prese
   const result = await api('code', { token, body });
   assert.equal(result.status, 200);
   assert.equal(result.body.plan, 'Pro');
-  assert.deepEqual(await api('code', { token, body }), result);
+  assert.deepEqual(await api('code', { token, body }), { ...result, body: { ...result.body, replayed: true } });
   assert.equal((await api('me', { token })).body.planName, 'Pro');
 });
 
@@ -1523,7 +1523,7 @@ await test('Only one account can claim a code when requests arrive together, and
   assert.equal((await api('code', { token, body: { code: 'LEGACY' } })).status, 409);
   const newer = await api('code', { token, body: { code: 'NEWER' } });
   assert.equal(newer.body.plan, 'Ultra');
-  assert.deepEqual(await api('code', { token, body: { code: 'RETRY' } }), newer);
+  assert.deepEqual(await api('code', { token, body: { code: 'RETRY' } }), { ...newer, body: { ...newer.body, replayed: true } });
 });
 
 await test('Cloud history saves automatically and is isolated by account, with conflict-safe updates and deletes', async () => {
@@ -1896,5 +1896,18 @@ await test('ModelScope direct routes and temporary text failover preserve pools 
     kadoRateLimited = false;
     delete process.env.MODELSCOPE_API_KEY;
     delete process.env.KADO_API_KEY;
+  }
+});
+
+await test('Extra codes preserve existing codes and use 7 or 30 days', async () => {
+  const { redeemCode } = await import('../lib/redemption.mjs');
+  const store = db();
+  for (const [code, plan, days] of [['A1','Starter',7],['A2','Pro',30],['A3','Ultra',7]]) {
+    const user = code + '@example.test';
+    await store.setJSON('u:' + user, { plan: 0 });
+    const before = Date.now();
+    const result = await redeemCode(store, user, code, '{"A1":"1:w"}', '{"A1":"3:m","A2":"2:m","A3":"3:w"}');
+    assert.equal(result.plan, plan);
+    assert.ok(result.until >= before + days * 864e5 && result.until <= Date.now() + days * 864e5);
   }
 });

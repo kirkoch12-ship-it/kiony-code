@@ -374,7 +374,7 @@ async function code(req) {
   const c = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
   if (!c || c.length > 128 || /[\x00-\x1f\x7f]/.test(c)) return json(400, { error: 'Введи код активации.' });
   try {
-    const { status, ...body } = await redeemCode(db(), email, c, process.env.CODE_LIST);
+    const { status, ...body } = await redeemCode(db(), email, c, process.env.CODE_LIST, process.env.CODE_LIST_2);
     return json(status, body);
   } catch (error) {
     if (error instanceof StorageConfigurationError) throw error;
