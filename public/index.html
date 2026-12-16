@@ -70,7 +70,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
   transform-box:fill-box;transform-origin:center;
 }
 #pet-kiony .pet-antenna{transform-origin:bottom center}
-#pet-kiony .pet-spark{opacity:0}
+.pet-art .pet-spark{opacity:0}
 @media (prefers-reduced-motion:no-preference){
   .mascot:not(.is-moving) #pet-kiony .pet-body{animation:pet-breathe 3.6s ease-in-out infinite}
   .mascot:not(.is-moving) #pet-kiony .crab-eye{animation:pet-idle-blink 6.4s ease-in-out infinite}
@@ -387,6 +387,42 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 @media(max-height:760px),(max-width:620px){
   body:has(#menu:not([hidden])) #head{display:none}
 }
+.pet-slot{position:relative;flex:none}
+#pet-edit{position:absolute;bottom:-6px;right:-7px;display:grid;place-items:center;background:#292929;border:1px solid #4a4a4a;color:#ddd;border-radius:50%;width:27px;height:27px;padding:0}
+#pet-edit:hover,#pet-edit:focus-visible{color:#ffb383;border-color:currentColor}
+#dresser{width:min(390px,94vw);max-width:none;max-height:95dvh;box-sizing:border-box;padding:12px 16px 16px;background:#202020;color:#eee;border:1px solid #454545;border-radius:16px;box-shadow:0 24px 70px #0008;font:inherit;overscroll-behavior:contain}
+#dresser button,#pet-edit{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#dresser::backdrop{background:#090909c9}
+.style-line,.style-tabs,.looks{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.style-line{font-size:13px;margin-top:10px}
+.style-line:first-child{margin:0 0 6px;font-size:16px}
+.style-line span{color:#bcbcbc;font-size:12px}
+#style-close{background:none;font-size:22px;padding:0;width:32px;height:32px;color:#bbb}
+.style-tabs{border-radius:9px;padding:3px;background:#161616}
+.style-tabs button,.looks button{flex:1;min-width:0;background:none;color:#aaa;border:1px solid transparent;padding:7px 0}
+.style-tabs [aria-pressed=true]{background:#333;color:#fff}
+#fitting{display:grid;grid-template-rows:100%;place-items:center;height:clamp(106px,23dvh,174px);margin:10px 0;border-radius:10px;background:radial-gradient(#ffffff10 1px,transparent 1px) center/14px 14px,radial-gradient(ellipse at bottom,color-mix(in srgb,var(--dye) 14%,#141414),#171717 90%)}
+#fitting svg{width:auto;height:100%;max-height:inherit;min-height:0}
+.looks{margin-top:6px}
+.looks button{background:#292929;border-color:#404040;border-radius:9px;display:grid;place-items:center;height:48px;padding:3px}
+.looks svg{display:block;width:100%;height:34px}
+.looks button:first-child svg{height:26px}
+.looks button:hover{background:#363636}
+.looks [aria-pressed=true]{border-color:var(--dye);background:color-mix(in srgb,var(--dye) 11%,#202020)}
+.dyes button{height:38px}
+.dyes button:before{content:"";width:21px;height:21px;border-radius:50%;background:var(--swatch)}
+.dyes [aria-pressed=true]:before{content:"✓";color:#171717;line-height:21px}
+.style-actions{margin-top:15px}
+#style-save{flex:1;background:#ffbd91;padding:11px}
+#dresser button:focus-visible{outline:2px solid #fff;outline-offset:1px}
+#style-note{color:#ffbd91;font-size:12px}
+@media(max-height:620px){
+  #dresser{padding:6px 12px 10px}
+  .style-line,.looks,.style-actions{margin-top:5px}
+  .looks button{height:41px}
+  #fitting{height:100px;margin:5px 0}
+  #pet-edit{bottom:-12px;right:-5px}
+}
 </style>
 </head>
 <body>
@@ -418,6 +454,7 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 </main>
 
 <div id="head" hidden>
+  <div class="pet-slot">
   <button class="mascot" type="button" aria-label="Оживить маскота Kiony Code">
   <svg id="pet-kiony" class="pet-art" viewBox="0 0 100 100" aria-hidden="true">
     <defs>
@@ -437,20 +474,25 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
         <path d="M32 31 21 17M68 31l11-14" fill="none" stroke="#c9cdd5" stroke-width="5" stroke-linecap="round"/>
         <circle cx="20" cy="16" r="6" fill="#f7f5f0"/>
         <circle cx="80" cy="16" r="6" fill="#f7f5f0"/>
+      <circle cx="20" cy="16" r="3" fill="var(--dye)"/><circle cx="80" cy="16" r="3" fill="var(--dye)"/>
       </g>
       <rect class="crab-leg" x="28" y="74" width="15" height="15" rx="6" fill="#bbc0c9"/>
       <rect class="crab-leg" x="57" y="74" width="15" height="15" rx="6" fill="#bbc0c9"/>
       <path d="M39 25Q50 16 61 25L82 43Q93 54 82 65L61 82Q50 91 39 82L18 65Q7 54 18 43Z" fill="url(#pet-shell)"/>
       <path d="M22 43 42 27Q50 21 58 27l9 7" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" opacity=".7"/>
       <rect x="24" y="39" width="52" height="29" rx="13" fill="url(#pet-screen)" stroke="#faf8f4" stroke-width="2"/>
+      <path d="M30 46Q34 40 44 42H64Q42 44 30 54Z" fill="#fff" opacity=".08"/>
+      <path d="M28 58h5m34 0h5" stroke="var(--dye)" stroke-width="2.4" stroke-linecap="round"/>
       <g class="crab-eye" fill="none" stroke="#fff1d9" stroke-width="3.7" stroke-linecap="round" stroke-linejoin="round">
         <path d="m36 47 7 6-7 6m17-2q5 5 10 0"/>
       </g>
       <path d="M14 56h4m64 0h4" stroke="#d5d6dc" stroke-width="3" stroke-linecap="round"/>
+      <g class="gear"/>
     </g>
     <path class="pet-spark" d="M88 23q0 6 6 6-6 0-6 6 0-6-6-6 6 0 6-6Z" fill="#fff1d9"/>
   </svg>
-  <svg id="pet-claude" class="pet-art" viewBox="0 0 352 220" aria-hidden="true" hidden>
+  <svg id="pet-claude" class="pet-art" viewBox="0 -110 352 352" aria-hidden="true" hidden>
+    <ellipse cx="176" cy="223" rx="125" ry="12" fill="#000" opacity=".26"/>
     <rect x="44" y="0" width="264" height="176" fill="#d97757"/>
     <rect x="0" y="88" width="44" height="44" fill="#d97757"/>
     <rect x="308" y="88" width="44" height="44" fill="#d97757"/>
@@ -458,10 +500,18 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
     <rect class="crab-leg" x="110" y="176" width="22" height="44" fill="#d97757"/>
     <rect class="crab-leg" x="220" y="176" width="22" height="44" fill="#d97757"/>
     <rect class="crab-leg" x="264" y="176" width="22" height="44" fill="#d97757"/>
+    <path d="M44 0H308V10H44Z" fill="#ee9876"/>
+    <path d="M44 164H308V176H44ZM0 122H44V132H0ZM308 122H352V132H308Z" fill="#b95e42"/>
+    <path d="M56 86H80V96H56ZM272 86H296V96H272Z" fill="var(--dye)" stroke="#ffe1ae" stroke-width="2"/>
     <rect class="crab-eye" x="88" y="44" width="22" height="44" fill="#1b1b1b"/>
     <rect class="crab-eye" x="242" y="44" width="22" height="44" fill="#1b1b1b"/>
+    <g class="gear" transform="translate(0 -110) scale(3.52)"/>
   </svg>
   </button>
+  <button id="pet-edit" aria-label="Гардероб питомца" title="Гардероб питомца">
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M8 3 2 6l2 6 3-1v10h10V11l3 1 2-6-6-3a4 4 0 0 1-8 0Z"/></svg>
+  </button>
+  </div>
   <div class="info">
     <div><button id="quota-open" class="g" type="button">Все лимиты</button><b>Kiony Code</b> <span class="s version">v1.0</span></div>
     <div id="h1" class="s"></div>
@@ -486,6 +536,19 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 <div id="status" hidden><span id="stL"></span><span>/ команды</span></div>
 <div id="mask" hidden><div id="modal"></div></div>
 
+<dialog id="dresser" aria-labelledby="style-title">
+  <div class="style-line"><strong id="style-title">Гардероб</strong><button id="style-close" aria-label="Закрыть без сохранения">×</button></div>
+  <div class="style-tabs"><button data-pet="kiony">Kiony</button><button data-pet="claude">Claude</button></div>
+  <div id="fitting"></div>
+  <div class="style-line">Головной убор<span></span></div>
+  <div class="looks" role="group" aria-label="Головной убор"></div>
+  <div class="style-line">Одежда<span></span></div>
+  <div class="looks" role="group" aria-label="Одежда"></div>
+  <div class="style-line">Акцент<span></span></div>
+  <div class="looks dyes" role="group" aria-label="Акцент"></div>
+  <div class="style-line style-actions"><button class="g" id="style-reset">Сбросить</button><button id="style-save">Сохранить</button></div>
+  <div role="status" id="style-note"></div>
+</dialog>
 <script>
 const $ = s => document.querySelector(s);
 const API = '/api';
@@ -1505,7 +1568,9 @@ function openSettings() {
       selectPet(pets.value);
       try { localStorage.setItem('kc_pet_' + st.email, pets.value); } catch {}
     };
-    petRow.append(pets);
+    const edit = el('button', 'g', 'Гардероб');
+    edit.onclick = openDresser;
+    petRow.append(pets, edit);
     box.append(petRow);
     const a = el('button', 'tbtn', 'Очистить чат');
     a.onclick = () => { closeM(); clearChat().catch(error => say('err', error.message)); };
@@ -1625,6 +1690,7 @@ async function enter() {
   $('#inbox').hidden = false; $('#status').hidden = false;
   let savedPet;
   try { savedPet = localStorage.getItem('kc_pet_' + st.email); } catch {}
+  styles = readStyles();
   selectPet(savedPet);
   let savedModel;
   try { savedModel = localStorage.getItem('kc_model_' + st.email); } catch {}
@@ -2475,12 +2541,130 @@ const mascot = $('.mascot');
 const reduceMascotMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let lastMascotZone;
 
+// All artwork uses a 100 × 100 coordinate system. Only catalog entries become SVG.
+const hats = [
+  ['Без убора', ''],
+  ['Шапка', `<circle cx="50" cy="8" r="6" fill="#fff4df"/>
+    <path d="M29 29Q29 10 50 10T71 29Z"/><path d="M37 27Q37 14 45 12M50 11V27M63 27Q63 14 55 12" fill="none" stroke="#fff" stroke-opacity=".28" stroke-width="2"/>
+    <rect x="26" y="24" width="48" height="11" rx="4"/><rect x="26" y="24" width="48" height="11" rx="4" fill="#111" opacity=".24"/>
+    <rect x="56" y="26" width="10" height="7" rx="1" fill="#fff4df"/><path d="m59 28 2 1.5-2 1.5" fill="none" stroke="#403136" stroke-width="1.5"/>`],
+  ['Кепка', `<path d="M27 31Q26 9 49 9T72 31Z"/><path d="M27 31Q26 10 49 9Q39 13 39 29Z" fill="#141329" opacity=".23"/>
+    <rect x="46" y="7" width="7" height="4" rx="2"/><path d="M28 29Q62 24 83 32Q88 38 65 36L28 32Z" fill="#292532"/><path d="M28 28Q62 23 83 31Q88 36 64 34L28 31Z"/><path d="M28 28Q62 23 83 31Q88 36 64 34L28 31Z" fill="#fff" opacity=".3"/>
+    <path d="m48 16 4 4-4 4m6-1h5" stroke="white" fill="none" stroke-width="2.5"/>`],
+  ['Корона', `<path d="M30 34 25 12 40 21 50 6 60 21 75 12 70 34Z" fill="#ffbd45" stroke="#ffe598" stroke-width="1.5"/>
+    <path d="M29 14 35 28 31 28ZM50 8 43 27 50 26Z" fill="#fff1ae"/><path d="m50 17 5 6-5 6-5-6Z" stroke="#fff1bd" stroke-width="1.6"/>
+    <rect x="28" y="30" width="44" height="5" rx="2" fill="#ffe593"/><circle cx="36" cy="32.5" r="1.8"/><circle cx="64" cy="32.5" r="1.8"/>`],
+  ['Волшебник', `<path d="M28 31Q42 2 54 4L71 10 56 12 70 31Z"/><path d="M54 4 48 30H28Q43 2 54 4" fill="#211434" opacity=".35"/>
+    <path d="m44 18 2 3 4 1-4 1-2 4-1-4-4-1 4-1Zm9-9 1 2 3 1-3 1-1 3-1-3-3-1 3-1Z" fill="#fff2ae"/>
+    <ellipse cx="50" cy="31" rx="32" ry="6"/><ellipse cx="50" cy="33" rx="31" ry="4" fill="#201b33" opacity=".37"/><rect x="47" y="26" width="10" height="7" rx="1" fill="none" stroke="#ffd775" stroke-width="2"/>`],
+];
+const outfits = [
+  ['Без одежды',''],
+  ['Шарф', `<path d="m62 69 8-1 10 21-11 4Z"/><path d="m68 86 10-4m-8 9 10-4" stroke="#fff4da" stroke-width="3"/>
+    <path d="M23 64Q50 75 77 64Q84 70 77 77Q51 87 23 77Q17 71 23 64Z"/><path d="M21 70Q49 81 79 70" fill="none" stroke="#fff4da" stroke-width="3"/><path d="M22 76Q50 83 78 75Q51 89 22 76" fill="#131323" opacity=".3"/>`],
+  ['Худи', `<path d="M26 67Q18 64 17 71L13 81 24 85 29 79V86Q50 91 71 86V79L76 85 87 81 83 71Q82 64 74 67Q50 79 26 67"/>
+    <path d="M30 68Q50 76 70 68L50 79Z" fill="#1b172d" opacity=".5"/><path d="M29 85H71M24 75 20 83M76 75 80 83" stroke="#161126" opacity=".23" stroke-width="4"/>
+    <path d="M43 75V81M57 75V81" stroke="#fff" stroke-width="2" stroke-linecap="round"/>`],
+  ['Бабочка', `<path d="M26 65 50 71 74 65 59 83 50 77 41 83Z" fill="#fff8e9"/>
+    <path d="M50 74Q28 59 32 75Q28 90 50 77Q72 90 68 75Q72 59 50 74"/>
+    <path d="m35 73 14 2-14 4Zm30 0-14 2 14 4Z" fill="#231328" opacity=".4"/><rect x="45" y="70" width="10" height="10" rx="3" stroke="#ffffff88" stroke-width="1"/>`],
+  ['Плащ', `<path d="M25 66Q16 68 7 92Q24 84 35 91L47 76 53 76 65 91Q76 84 93 92Q84 68 75 66Q50 77 25 66"/>
+    <path d="M28 69 17 87 29 87 35 72M72 69 83 87 71 87 65 72" fill="#171528" opacity=".32"/>
+    <path d="M23 66Q50 82 77 66" fill="none" stroke="#ffe19a" stroke-width="2.5"/><circle cx="50" cy="75" r="6" fill="#ffbe55" stroke="#fff0af" stroke-width="2"/>`],
+];
+const dyes = [['Коралл','#f17e60'],['Мёд','#eda932'],['Мята','#48c8a0'],['Лазурь','#599dff'],['Сирень','#af8bff'],['Роза','#f479ad']];
+const dresser = $('#dresser');
+const currentPet = () => $('#pet-claude').hasAttribute('hidden') ? 'kiony' : 'claude';
+const outfitKey = () => 'kc_style_' + st.email;
+function readStyles() {
+  let stored;
+  try { stored = JSON.parse(localStorage.getItem(outfitKey())); } catch {}
+  const read = id => [hats, outfits, dyes].map((options, i) => {
+    const n = stored?.[id]?.[i];
+    return Number.isInteger(n) && options[n] ? n : 0;
+  });
+  return { kiony: read('kiony'), claude: read('claude') };
+}
+let styles;
+function dress(svg, id, [hat, outfit, dye]) {
+  const color = dyes[dye][1];
+  svg.style.setProperty('--dye', color);
+  const gear = svg.querySelector('.gear');
+  gear.setAttribute('fill',color);
+  const crab = id === 'claude';
+  gear.innerHTML = '<g transform="' + (crab ? 'translate(-8 1) scale(1.16 1)' : '') + '">' + hats[hat][1] +
+    '</g><g transform="' + (crab ? 'translate(-10 5) scale(1.2 .84)' : '') + '">' + outfits[outfit][1] + '</g>';
+}
+function openDresser() {
+  let id = currentPet();
+  const draft = { kiony: [...styles.kiony], claude: [...styles.claude] };
+  const stage = $('#fitting');
+  const cards = [...dresser.querySelectorAll('.looks')];
+  function update() {
+    const preview = $('#pet-' + id).cloneNode(true);
+    preview.removeAttribute('hidden');
+    preview.removeAttribute('id');
+    // Keep gradient references local to the preview.
+    for (const def of preview.querySelectorAll('defs [id]')) {
+      const old = def.id;
+      def.id = 'preview-' + old;
+      preview.querySelector('[fill="url(#' + old + ')"]').setAttribute('fill', 'url(#' + def.id + ')');
+    }
+    dress(preview, id, draft[id]);
+    stage.replaceChildren(preview);
+    dresser.style.setProperty('--dye', dyes[draft[id][2]][1]);
+    for (const tab of dresser.querySelectorAll('[data-pet]')) tab.setAttribute('aria-pressed',tab.dataset.pet === id);
+    cards.forEach((row, i) => {
+      const active = draft[id][i];
+      [...row.children].forEach((btn,j) => btn.setAttribute('aria-pressed',active === j));
+      row.previousElementSibling.querySelector('span').textContent = row.children[active].title;
+    });
+  }
+  for (const tab of dresser.querySelectorAll('[data-pet]')) tab.onclick = () => { id = tab.dataset.pet; update(); };
+  [hats,outfits,dyes].forEach((list,i) => {
+    const row = cards[i];
+    row.replaceChildren();
+    list.forEach(([name,art],j) => {
+      const button = el('button');
+      button.title = name;
+      button.setAttribute('aria-label',name);
+      if (i === 2) button.style.setProperty('--swatch',art);
+      else button.innerHTML = '<svg aria-hidden="true" viewBox="' + (!j ? '0 0 50 50' : i ? '4 52 92 50' : '14 0 72 40') +
+        '" fill="var(--dye)">' + (art || '<circle cx="25" cy="25" r="16" fill="none" stroke="#aaa" stroke-width="3"/><path d="M14 36 36 14" stroke="#aaa" stroke-width="3"/>') + '</svg>';
+      button.onclick = () => { draft[id][i] = j; update(); };
+      row.append(button);
+    });
+  });
+  $('#style-reset').onclick = () => { draft[id] = [0,0,0]; update(); };
+  $('#style-save').onclick = () => {
+    try {
+      localStorage.setItem(outfitKey(), JSON.stringify(draft));
+      localStorage.setItem('kc_pet_' + st.email, id);
+    } catch {
+      $('#style-note').textContent = 'Хранилище недоступно. Образ сохранится до обновления страницы.';
+    }
+    styles = draft;
+    selectPet(id);
+    const select = $('.pet-setting select');
+    if (select) select.value = id;
+    if ($('#style-note').textContent) $('#style-close').focus();
+    else dresser.close();
+  };
+  $('#style-note').textContent = '';
+  update();
+  dresser.showModal();
+  dresser.scrollTop = 0;
+}
+$('#style-close').onclick = () => dresser.close();
+$('#pet-edit').onclick = openDresser;
 function selectPet(id) {
   const classic = id === 'claude';
   mascot.classList.remove('is-moving');
   lastMascotZone = undefined;
   $('#pet-kiony').toggleAttribute('hidden', classic);
   $('#pet-claude').toggleAttribute('hidden', !classic);
+  const chosen = classic ? 'claude' : 'kiony';
+  dress($('#pet-' + chosen), chosen, styles[chosen]);
   mascot.setAttribute('aria-label', 'Оживить питомца ' + (classic ? 'Claude Code' : 'Kiony Code'));
 }
 
