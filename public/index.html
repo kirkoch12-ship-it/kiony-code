@@ -1822,6 +1822,7 @@ function preferredReasoning(selected) {
   const key = reasoningKey(selected);
   let saved = reasoningPreferences.get(key);
   try { saved ??= localStorage.getItem(key); } catch {}
+  if (selected.id === 'gemini-3-8-flash' && saved === 'max') return 'high';
   return selected.reasoningLevels?.includes(saved) ? saved : selected.reasoningDefault || 'auto';
 }
 
@@ -1894,6 +1895,7 @@ async function enter() {
   selectPet(savedPet);
   let savedModel;
   try { savedModel = localStorage.getItem('kc_model_' + st.email); } catch {}
+  if (savedModel === 'gemini-4-hydrogen') savedModel = 'gemini-helium';
   model = st.models.find(m => m.id === savedModel && m.cap)?.id
     || st.models.find(m => m.free && m.cap)?.id
     || st.models.find(m => m.cap)?.id

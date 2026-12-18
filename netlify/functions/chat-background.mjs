@@ -322,6 +322,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const isRequesty = selected.provider === 'requesty';
     const isKado = selected.provider === 'kado';
     const isGemini = selected.provider === 'gemini';
+    const nativeGemini = isGemini && !selected.chatCompletions;
     const isFlashLite = model === 'gemini-3.5-flash-lite';
     const checksModelIdentity = isKilo || isRequesty;
     if (!base || (!apiKey && !isKilo)) throw new Error('Модель пока недоступна из-за настроек сайта.');
@@ -419,19 +420,20 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       return;
     }
     dispatched = true;
-    const endpoint = base.replace(/\/+$/, '') + (isGemini ? `/models/${requestedModel}:streamGenerateContent?alt=sse`
+    const endpoint = base.replace(/\/+$/, '') + (nativeGemini ? `/models/${requestedModel}:streamGenerateContent?alt=sse`
+      : isGemini ? '/openai/chat/completions'
       : selected.decision ? '/decisions' : anthropic ? '/messages' : '/chat/completions');
     const sendCompletion = (payload, { reasoningEffort = effort, ...options } = {}) =>
       fetchForChatJob(store, jobKey, email, endpoint, {
         headers: {
           'Content-Type': 'application/json',
-          ...(apiKey && (isGemini ? { 'x-goog-api-key': apiKey } : anthropic ? { 'x-api-key': apiKey } : { Authorization: `Bearer ${apiKey}` })),
+          ...(apiKey && (nativeGemini ? { 'x-goog-api-key': apiKey } : anthropic ? { 'x-api-key': apiKey } : { Authorization: `Bearer ${apiKey}` })),
           ...(anthropic && { 'anthropic-version': '2023-06-01' }),
         },
         decision: Boolean(selected.decision),
         body: selected.decision ? decisionBody(requestedModel, prepared, selected.decision)
-          : isGemini ? geminiBody(payload) : anthropic ? anthropicBody(payload, reasoningEffort) : payload,
-        anthropic, gemini: isGemini,
+          : nativeGemini ? geminiBody(payload) : anthropic ? anthropicBody(payload, reasoningEffort) : payload,
+        anthropic, gemini: nativeGemini,
         deadline, replyLimit, estimateUsage, reasoningLimit: reasoningAllowance,
         mayPublish: (response, modelId) => {
           if (checksModelIdentity) return modelId === requestedModel;
@@ -469,7 +471,19 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
         mayPublish: (_, id) => id === selected.backup,
       });
     }
-    let { response, result } = await fetchCompletion(body, { reserveAnswerTime: Boolean(reservation.followUpInput) });
+    // The stream reader returns partial output/usage instead of throwing once any is received.
+    // Release the initial hold only for a timeout before Flash produces anything.
+    let response, result;
+    try {
+      ({ response, result } = await fetchCompletion(body, { reserveAnswerTime: Boolean(reservation.followUpInput) }));
+    } catch (error) {
+      if (model !== 'gemini-3-8-flash' || error.name !== 'TimeoutError') throw error;
+      const released = await settle({ rejected: true });
+      if (!released) throw new Error('Не удалось подтвердить дневной расход');
+      await put({ status: 'error', charge, pool,
+        error: 'Gemini 3.8 Flash не ответила вовремя. Квота Plus не списана. Попробуй Gemini Helium.' });
+      return;
+    }
     const first = result?.choices?.[0];
     let priorUsage, firstTokens, firstCost, answerCost, outputCap = firstCap;
     const firstReasoningTokens = tokenCount(result?.usage?.completion_tokens_details?.reasoning_tokens);

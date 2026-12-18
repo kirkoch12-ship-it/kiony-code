@@ -21,7 +21,7 @@ const geminiRequests = [];
 let flashLiteInterrupted;
 let flashLiteRecoveryRejected;
 let geminiUnavailableAttempts = 0;
-let geminiLengthLimited = false;
+let paidLengthLimited = false;
 const cometRequests = [];
 let kimiPrice = 0, kimiCalls = 0;
 const modelScopeRequests = [];
@@ -101,14 +101,29 @@ globalThis.fetch = async (input, options = {}) => {
     return Response.json({ user: { email, id: 'audit-user', email_verified: true } });
   }
   if (url.hostname === 'generativelanguage.googleapis.com') {
+    if (url.pathname === '/v1beta/openai/chat/completions') {
+      assert.equal(new Headers(options.headers).get('authorization'), 'Bearer gemini-fixture');
+      const request = JSON.parse(options.body);
+      assert.equal(request.model, 'gemini-3.8-flash');
+      assert.equal(request.stream, true);
+      assert.equal(request.stream_options.include_usage, true);
+      geminiRequests.push({ model: request.model, request, streaming: true });
+      if (providerMode === 'timeout') throw new DOMException('fixture timeout', 'TimeoutError');
+      const events = [
+        { model: request.model, choices: [{ delta: { content: 'Готово' }, finish_reason: 'stop' }] },
+        { choices: [], usage: { prompt_tokens: 42, completion_tokens: 9, total_tokens: 51 } },
+      ];
+      return new Response(events.map(e => 'data: ' + JSON.stringify(e) + '\n\n').join('') + 'data: [DONE]\n\n',
+        { headers: { 'content-type': 'text/event-stream' } });
+    }
     const streaming = url.pathname.endsWith(':streamGenerateContent');
-    const model = url.pathname.match(/^\/v1beta\/models\/(gemini-4-hydrogen|gemini-3\.5-flash-lite):/)?.[1];
+    const model = url.pathname.match(/^\/v1beta\/models\/(gemini-helium|gemini-3\.5-flash-lite):/)?.[1];
     assert.ok(model);
     assert.equal(url.pathname, '/v1beta/models/' + model + ':' + (streaming ? 'streamGenerateContent' : 'generateContent'));
     assert.equal(url.searchParams.get('alt'), streaming ? 'sse' : null);
     assert.equal(new Headers(options.headers).get('x-goog-api-key'), 'gemini-fixture');
     const request = JSON.parse(options.body);
-    geminiRequests.push({ request, streaming });
+    geminiRequests.push({ model, request, streaming });
     if (geminiUnavailableAttempts > 0) {
       geminiUnavailableAttempts--;
       return Response.json({ error: { status: 'UNAVAILABLE' } }, { status: 503, headers: { 'retry-after': '0' } });
@@ -134,7 +149,7 @@ globalThis.fetch = async (input, options = {}) => {
     assert.equal(url.pathname, '/api/v1/chat/completions');
     const body = JSON.parse(options.body);
     coarenaRequests.push(body);
-    if (body.model === 'gemini-3-8-flash' && geminiLengthLimited) {
+    if (body.model === 'ergo-1-0' && paidLengthLimited) {
       const prompt = 70;
       const completion = body.max_tokens;
       return Response.json({ model: body.model, usage: {
@@ -468,7 +483,7 @@ await test('The model catalog orders Free by capability and paid pools by output
     assert.deepEqual(models.map(model => model.id), [
       'nemotron-3.5-lightning-free', 'subq-snap-1.3', 'raven-1', 'flint-v1.1',
       'kado', 'gemini-3.5-flash-lite', 'beam-contributor',
-      'qwen3.8-27b', 'glm-5.2', 'gemini-4-hydrogen', 'gpt-6-luna', 'ergo-1-0', 'gemini-3-8-flash',
+      'qwen3.8-27b', 'gemini-3-8-flash', 'glm-5.2', 'gemini-helium', 'gpt-6-luna', 'ergo-1-0',
       'gemma-4-31b-it', 'ernie-5.5-flash-preview', 'deepseek-v4-pro-0813', 'kimi-k3', 'particle-1',
       'mistral-nemo', 'ling-3.0-flash', 'qwen3.7-flash', 'mimo-v2.6-flash',
       'qwen4-35b-a3b', 'claude-haiku-5-5', 'gpt-6-2-sol',
@@ -480,7 +495,7 @@ await test('The model catalog orders Free by capability and paid pools by output
   }
 });
 
-const pausedModels = ['glm-5.2', 'gemini-3-8-flash', 'gpt-6-luna', 'ergo-1-0', 'ernie-5.5-flash-preview', 'particle-1'];
+const pausedModels = ['glm-5.2', 'gpt-6-luna', 'ergo-1-0', 'ernie-5.5-flash-preview', 'particle-1'];
 await test('Paused models are visible but cannot start generation or consume quota', async (t) => {
   const previousKey = process.env.MODELSCOPE_API_KEY;
   process.env.MODELSCOPE_API_KEY = 'catalog-fixture';
@@ -509,10 +524,10 @@ await test('Paused models are visible but cannot start generation or consume quo
 // Exercise the routing adapters with fixtures even while their real models are paused.
 for (const model of pausedModels) delete MODELS[model].unavailableReason;
 
-await test('Gemini Hydrogen uses the Google key, image input, reasoning and the Plus quota', async () => {
+await test('Gemini Helium uses the Google key, image input, reasoning and the Plus quota', async () => {
   const { createSession } = await import('../lib/sessions.mjs');
-  const token = await createSession(db(), 'hydrogen@example.test');
-  const model = 'gemini-4-hydrogen';
+  const token = await createSession(db(), 'helium@example.test');
+  const model = 'gemini-helium';
   const key = process.env.GEMINI_API_KEY;
   const catalog = async () => (await api('me', { token })).body;
   const start = async (options = {}) => {
@@ -533,7 +548,9 @@ await test('Gemini Hydrogen uses the Google key, image input, reasoning and the 
     const entry = (await catalog()).models.find(m => m.id === model);
     assert.equal(entry.plus, true);
     assert.equal(entry.cap, 20);
-    assert.deepEqual(entry.reasoningLevels, ['low', 'medium', 'high', 'xhigh']);
+    assert.deepEqual(entry.reasoningLevels, ['minimal', 'low', 'medium', 'high', 'xhigh']);
+    assert.equal(entry.reasoningDefault, 'minimal');
+    assert.ok(!(await catalog()).models.some(m => m.id === 'gemini-4-hydrogen'));
     const result = await start({ reasoning: 'xhigh', attachment: {
       type: 'image', name: 'square.png',
       content: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKUlEQVR4nO3NMQ0AAAgDsElB6qSjgoOkSf9m2lMRCAQCgUAgEAgEX4IFJViAPf9cmWUAAAAASUVORK5CYII=',
@@ -551,6 +568,7 @@ await test('Gemini Hydrogen uses the Google key, image input, reasoning and the 
     const unavailable = await start();
     assert.match(unavailable.error, /Запрос и токены не списаны/);
     assert.deepEqual(unavailable.charge, { pool: 'plus', requests: 0, tokens: 0, cost: 0 });
+    assert.equal(geminiRequests.at(-1).request.generationConfig.thinkingConfig.thinkingLevel, 'minimal');
     assert.equal(geminiRequests.length, 4);
     assert.deepEqual((await catalog()).plusUsage, { r: 1, t: 144, c: 0 });
 
@@ -1287,7 +1305,17 @@ await test('A request to create a game invites a browser scenario without requir
   assert.match(providerPayload.messages.at(-1).content, /fenced kiony-test JSON array/);
 });
 
-await test('Browser review sends the local project, test findings and image in one metered turn', async () => {
+await test('Gemini 3.8 Flash reviews projects through Google in one Plus turn', async t => {
+  const key = process.env.GEMINI_API_KEY;
+  t.after(() => {
+    if (key === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = key;
+  });
+  process.env.GEMINI_API_KEY = 'gemini-fixture';
+  const before = coarenaRequests.length;
+  const flash = (await api('me', { token })).body.models.find(m => m.id === 'gemini-3-8-flash');
+  assert.deepEqual(flash.reasoningLevels, ['low', 'medium', 'high']);
+  assert.ok(flash.plus && flash.cap && flash.vision);
   const content = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lL8AAAAASUVORK5CYII=';
   const request = await api('chat', { token, body: { model: 'gemini-3-8-flash', messages: [{ role: 'user', content: 'Проверь игру' }],
     attachment: { type: 'image', name: 'browser-review.png', content }, checkRequested: false,
@@ -1299,7 +1327,13 @@ await test('Browser review sends the local project, test findings and image in o
   assert.equal(checked.status, 'done');
   assert.equal(checked.charge.pool, 'plus');
   assert.equal(checked.charge.requests, 1);
-  const parts = coarenaRequests.at(-1).messages.at(-1).content;
+  assert.equal(checked.charge.cost, 0);
+  assert.equal(coarenaRequests.length, before);
+  const last = geminiRequests.at(-1);
+  assert.equal(last.model, 'gemini-3.8-flash');
+  assert.equal(last.request.reasoning_effort, 'low');
+  assert.equal(checked.charge.tokens, 51);
+  const parts = last.request.messages.at(-1).content;
   assert.match(parts[0].text, /overlapping controls/);
   assert.doesNotMatch(parts[0].text, /infer audience/);
   assert.match(parts[0].text, /broken is not defined/);
@@ -1314,9 +1348,9 @@ await test('Coarena vision models accept the same inline image path and use the 
   const requestCount = coarenaRequests.length;
   const { models } = (await api('me', { token })).body;
   assert.deepEqual(models.filter(model => model.plus && model.vision && model.cap).map(model => model.id),
-    ['gpt-6-luna', 'gemini-3-8-flash']);
+    ['gpt-6-luna']);
 
-  for (const model of ['gpt-6-luna', 'gemini-3-8-flash']) {
+  for (const model of ['gpt-6-luna']) {
     const response = await api('chat', { token, body: { model, messages, attachment } });
     assert.equal(response.status, 200);
     await background.at(-1);
@@ -1337,17 +1371,17 @@ await test('Coarena vision models accept the same inline image path and use the 
   const error = (await api('job?id=' + rejected.body.jobId, { token })).body;
   assert.equal(error.status, 'error');
   assert.match(error.error, /не принимает картинки/);
-  assert.equal(coarenaRequests.length, requestCount + 2);
+  assert.equal(coarenaRequests.length, requestCount + 1);
 });
 
-await test('A long Gemini Plus request leaves room to continue on Free and reports the two budget limits separately', async () => {
+await test('A long paid Plus request preserves the continuation budget on Free', async () => {
   const { createSession } = await import('../lib/sessions.mjs');
-  const session = await createSession(db(), 'gemini-budget@example.test');
+  const session = await createSession(db(), 'plus-budget@example.test');
   const profile = async () => (await api('me', { token: session })).body;
-  const model = 'gemini-3-8-flash';
+  const model = 'ergo-1-0';
   const messages = [{ role: 'user', content: 'Напиши небольшую игру на HTML.' }];
-  const ask = async (turns, reasoning) => {
-    const response = await api('chat', { token: session, body: { model, messages: turns, reasoning } });
+  const ask = async turns => {
+    const response = await api('chat', { token: session, body: { model, messages: turns } });
     assert.equal(response.status, 200);
     await background.at(-1);
     return (await api('job?id=' + response.body.jobId, { token: session })).body;
@@ -1355,31 +1389,27 @@ await test('A long Gemini Plus request leaves room to continue on Free and repor
   const initial = await profile();
   assert.equal(initial.plusLimits.bud, 0.018);
   assert.equal(initial.plusLimits.requestBudgetPercent, 70);
-  assert.deepEqual(initial.models.find(m => m.id === model).reasoningLevels, ['low', 'medium', 'high', 'max']);
-  assert.equal(initial.models.find(m => m.id === model).reasoningDefault, 'low');
 
-  geminiLengthLimited = true;
+  paidLengthLimited = true;
   try {
     const first = await ask(messages);
     assert.equal(first.status, 'done');
     assert.equal(first.limit, 'request-budget');
     assert.equal(first.charge.reasoningTokens, 512);
-    assert.equal(coarenaRequests.at(-1).reasoning_effort, 'low');
     assert.equal(first.generationCap, coarenaRequests.at(-1).max_tokens);
     assert.ok(first.charge.cost > 0.01 && first.charge.cost <= 0.0126);
 
     const second = await ask([...messages, { role: 'assistant', content: first.reply },
-      { role: 'user', content: 'Продолжи', continuation: true }], 'max');
+      { role: 'user', content: 'Продолжи', continuation: true }]);
     assert.equal(second.status, 'done');
     assert.equal(second.limit, 'budget');
-    assert.equal(coarenaRequests.at(-1).reasoning_effort, 'max');
     assert.ok(second.generationCap > 1000 && second.generationCap < first.generationCap);
     const usage = (await profile()).plusUsage;
     assert.equal(usage.r, 2);
     assert.equal(usage.t, first.charge.tokens + second.charge.tokens);
     assert.ok(usage.c <= initial.plusLimits.bud);
   } finally {
-    geminiLengthLimited = false;
+    paidLengthLimited = false;
   }
 });
 
@@ -2011,4 +2041,27 @@ await test('Decision models use typed questions and only charge input usage', as
     assert.match(job.reply, /Да.*87/);
     assert.deepEqual(job.charge, {pool:'free', requests:1, tokens:30, cost:0});
   }
+});
+
+await test('Flash first-response timeout returns the initial Plus reservation', async t => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const session = await createSession(db(), 'flash-timeout@example.test');
+  const key = process.env.GEMINI_API_KEY;
+  const previousMode = providerMode;
+  t.after(() => {
+    providerMode = previousMode;
+    if (key === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = key;
+  });
+  process.env.GEMINI_API_KEY = 'gemini-fixture';
+  providerMode = 'timeout';
+  const { body: { jobId } } = await api('chat', { token: session, body: {
+    model: 'gemini-3-8-flash', messages: [{ role: 'user', content: 'Привет' }],
+  } });
+  await background.at(-1);
+  const job = (await api('job?id=' + jobId, { token: session })).body;
+  assert.equal(job.status, 'error');
+  assert.match(job.error, /не ответила вовремя/);
+  assert.deepEqual(job.charge, { pool: 'plus', requests: 0, tokens: 0, cost: 0 });
+  assert.deepEqual((await api('me', { token: session })).body.plusUsage, { r: 0, t: 0, c: 0 });
 });
