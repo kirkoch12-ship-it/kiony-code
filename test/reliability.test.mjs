@@ -23,6 +23,7 @@ let flashLiteRecoveryRejected;
 let geminiUnavailableAttempts = 0;
 let geminiLengthLimited = false;
 const cometRequests = [];
+let kimiPrice = 0, kimiCalls = 0;
 const modelScopeRequests = [];
 const kiloRequests = [];
 const requestyRequests = [];
@@ -162,6 +163,21 @@ globalThis.fetch = async (input, options = {}) => {
     ].map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join('') + 'data: [DONE]\n\n', {
       headers: { 'content-type': 'text/event-stream' },
     });
+  }
+  if (url.hostname === 'apinex.bond') {
+    assert.equal(url.pathname, '/api/public/models');
+    assert.equal(options.headers, undefined);
+    return Response.json({ models: [{ id: 'free/kimi-k3', provider: 'Free', health: 'live',
+      allowFree: true, dollarsPer1M: 0, outputDollarsPer1M: kimiPrice }] });
+  }
+  if (url.hostname === 'api.apinex.bond') {
+    kimiCalls++;
+    assert.equal(url.pathname, '/v1/chat/completions');
+    assert.equal(new Headers(options.headers).get('authorization'), 'Bearer kimi-test');
+    const { model } = JSON.parse(options.body);
+    assert.equal(model, 'free/kimi-k3');
+    return Response.json({ model, usage: { prompt_tokens: 40, completion_tokens: 12, total_tokens: 52 },
+      choices: [{ message: { content: 'Готовый ответ' }, finish_reason: 'stop' }] });
   }
   if (url.hostname === 'api-inference.modelscope.ai' || url.hostname === 'api.cometapi.com') {
     const body = JSON.parse(options.body);
@@ -427,6 +443,7 @@ await test('The model catalog orders Free by capability and paid pools by output
       'kado', 'gemini-3.5-flash-lite', 'beam-contributor',
       'qwen3.8-27b', 'glm-5.2', 'gemini-4-hydrogen', 'gpt-6-luna', 'ergo-1-0', 'gemini-3-8-flash',
       'ernie-5.5-flash-preview', 'gemma-4-31b-it', 'deepseek-v4-pro-0813', 'particle-1',
+      'kimi-k3',
       'mistral-nemo', 'ling-3.0-flash', 'qwen3.7-flash', 'mimo-v2.6-flash',
       'qwen4-35b-a3b', 'claude-haiku-5-5', 'gpt-6-2-sol',
     ]);
@@ -1920,4 +1937,36 @@ await test('Only the owner can list codes and both legacy and claimed entries di
   assert.deepEqual(await availableCodes(store, '{"A":"1:w","OLD":"2:m"}','{"USED":"3:w","A":"2:m","B":"3:m"}'), [
     { code: 'A', plan: 'Starter', days: 7 }, { code: 'B', plan: 'Ultra', days: 30 },
   ]);
+});
+
+await test('Temporary Kimi K3 requires a key and zero rates before using the Pro pool', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const session = await createSession(db(), 'kimi@example.test');
+  const previous = process.env.APINEX_API_KEY;
+  const entry = async () => (await api('me', { token: session })).body.models.find(m => m.id === 'kimi-k3');
+  try {
+    delete process.env.APINEX_API_KEY;
+    assert.equal((await entry()).cap, 0);
+    process.env.APINEX_API_KEY = ' kimi-test ';
+    const model = await entry();
+    assert.ok(model.pro && model.cap > 0 && model.vision);
+    assert.match(model.description, /Временная модель/);
+    for (kimiPrice of [1, 0]) {
+      const { body: { jobId } } = await api('chat', { token: session, body: {
+        model: 'kimi-k3', messages: [{ role: 'user', content: 'Привет' }],
+      } });
+      await background.at(-1);
+      const job = (await api('job?id=' + jobId, { token: session })).body;
+      if (kimiPrice) {
+        assert.equal(kimiCalls, 0);
+        assert.match(job.error, /бесплатный доступ/);
+      } else {
+        assert.equal(job.reply, 'Готовый ответ', JSON.stringify(job));
+        assert.deepEqual(job.charge, { pool: 'pro', requests: 1, tokens: 52, cost: 0 });
+      }
+    }
+  } finally {
+    if (previous === undefined) delete process.env.APINEX_API_KEY;
+    else process.env.APINEX_API_KEY = previous;
+  }
 });

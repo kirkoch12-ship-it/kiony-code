@@ -293,6 +293,7 @@ async function me(req) {
     proUsage: { r: proUsage.r, t: proUsage.t, estimated: proUsage.estimated },
     models: orderedModels.filter(([, m]) => m.provider !== 'modelscope' || process.env.MODELSCOPE_API_KEY?.trim()).map(([id, m]) => {
       const unconfigured = m.provider === 'requesty' && !requestyConfigured
+        || m.provider === 'apinex' && !process.env.APINEX_API_KEY?.trim()
         || m.provider === 'gemini' && !geminiConfigured
         || m.provider === 'kado' && !kadoConfigured;
       const unavailableReason = m.unavailableReason || (unconfigured ? 'Модель пока не подключена' : undefined);

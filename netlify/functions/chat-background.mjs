@@ -13,6 +13,7 @@ import { geminiBody } from '../../lib/gemini-content.mjs';
 import { browserCheckInput } from '../../lib/browser-check.mjs';
 
 const PROVIDERS = {
+  apinex: { base: () => 'https://api.apinex.bond/v1', key: () => process.env.APINEX_API_KEY?.trim() },
   modelscope: { base: () => 'https://api-inference.modelscope.ai/v1', key: () => process.env.MODELSCOPE_API_KEY?.trim() },
   comet:   { base: () => 'https://api.cometapi.com/v1', key: () => process.env.COMETAPI_KEY },
   coarena: { base: () => process.env.COARENA_URL,       key: () => process.env.COARENA_KEY },
@@ -83,6 +84,20 @@ const generationLimitLabels = {
 };
 
 async function checkFreePricing(base, modelId, provider, apiKey, needsVision) {
+  if (provider === 'apinex') {
+    // Public catalog only. Never send credentials here or switch to a paid alias.
+    const response = await fetch('https://apinex.bond/api/public/models', {
+      cache: 'no-store', signal: AbortSignal.timeout(5000),
+    }).catch(() => null);
+    const catalog = response?.ok ? await response.json().catch(() => null) : null;
+    const row = Array.isArray(catalog?.models) && catalog.models.find(m => m?.id === modelId);
+    if (modelId !== 'free/kimi-k3' || row?.provider !== 'Free' || row.allowFree !== true ||
+        row.health !== 'live' || row.dollarsPer1M !== 0 || row.outputDollarsPer1M !== 0 ||
+        (needsVision && row.supportsVision !== true)) {
+      throw new Error('Не удалось подтвердить бесплатный доступ к Kimi K3. Выбери другую модель через /models.');
+    }
+    return;
+  }
   const headers = provider === 'requesty' ? { Authorization: `Bearer ${apiKey}` } : undefined;
   const response = await fetch(base + '/models', { headers, cache: 'no-store', signal: AbortSignal.timeout(5000) }).catch(() => null);
   const catalog = response?.ok ? await response.json().catch(() => null) : null;
@@ -347,7 +362,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     }
     if (messages.length > 1 || hints) packets.push(packet(messages.slice(-1), 1, ''));
     const requestedModel = selected.upstream || model;
-    const verifiedOutputCap = checksModelIdentity || (selected.free && selected.provider === 'gateway')
+    const verifiedOutputCap = selected.provider === 'apinex' || checksModelIdentity || (selected.free && selected.provider === 'gateway')
       ? await checkFreePricing(base, requestedModel, selected.provider, apiKey, attached?.type === 'image') : undefined;
     const providerOutputCap = verifiedOutputCap ?? selected.providerOutputCap;
     const off = selected.reasoningLevels?.find(level => level === 'none' || level === 'off');
@@ -534,6 +549,9 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
       return;
     }
     if (unavailable || !response.ok || result?.error) {
+      if (selected.provider === 'apinex' && response.status === 402) {
+        throw new Error('Бесплатная квота Kimi K3 недоступна. Выбери другую модель через /models.');
+      }
       if (scopeRejected) throw new Error('Модель временно недоступна. Выбери другую через /models.');
       if (isGemini && response.status === 503) {
         const googleStatus = result?.error?.status;
