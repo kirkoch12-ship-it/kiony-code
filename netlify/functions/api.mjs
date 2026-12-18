@@ -302,7 +302,7 @@ async function me(req) {
         outputPrice: m.output / 1000,
         reasoningLevels: m.reasoningLevels, reasoningDefault: m.reasoningEffort, separateReplyLimit: true,
         vision: Boolean(m.vision),
-        browserReview: m.browserReview, decision: Boolean(m.decision),
+        browserReview: m.browserReview, decision: Boolean(m.decision), temporary: Boolean(m.temporary),
         cap: unavailableReason ? 0 : m.caps?.[plan] ?? (m.free ? freeLimits.req : m.pro ? proLimits.req : 0),
         unavailableReason,
       };

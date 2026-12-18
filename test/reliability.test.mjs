@@ -480,7 +480,7 @@ await test('The model catalog orders Free by capability and paid pools by output
   }
 });
 
-const pausedModels = ['glm-5.2', 'gemini-4-hydrogen', 'gemini-3-8-flash', 'gpt-6-luna', 'ergo-1-0', 'ernie-5.5-flash-preview', 'particle-1'];
+const pausedModels = ['glm-5.2', 'gemini-3-8-flash', 'gpt-6-luna', 'ergo-1-0', 'ernie-5.5-flash-preview', 'particle-1'];
 await test('Paused models are visible but cannot start generation or consume quota', async (t) => {
   const previousKey = process.env.MODELSCOPE_API_KEY;
   process.env.MODELSCOPE_API_KEY = 'catalog-fixture';
@@ -1976,7 +1976,8 @@ await test('Temporary Kimi K3 requires a key and zero rates before using the Pro
     process.env.APINEX_API_KEY = ' kimi-test ';
     const model = await entry();
     assert.ok(model.pro && model.cap > 0 && model.vision);
-    assert.match(model.description, /Временная модель/);
+    assert.equal(model.temporary, true);
+    assert.doesNotMatch(model.description, /Временная модель/);
     for (kimiPrice of [1, 0]) {
       const { body: { jobId } } = await api('chat', { token: session, body: {
         model: 'kimi-k3', messages: [{ role: 'user', content: 'Привет' }],

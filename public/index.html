@@ -227,7 +227,10 @@ button.g{background:none;color:#ccc;border:1px solid #3a3a3a}
 .model-description{display:block;margin-top:4px;color:#aaa;font-size:.9em;line-height:1.35}
 .model-free,.model-quota{padding:1px 6px;border-radius:5px;font-weight:bold}
 .model-free{display:inline-block;margin-left:8px;background:#173a28;color:#8ce4aa}
-.model-quota{display:table;margin:4px 0 0}
+.model-badges{display:flex;flex-wrap:wrap;gap:4px 6px;margin-top:4px}
+.model-quota{white-space:nowrap}
+.model-quota.temporary{background:#472c27;color:#ffb89e}
+.model-quota.decision{background:#203548;color:#aedaff}
 .model-quota.quota-plus{background:#392c54}
 .model-quota.quota-pro{background:#3b3023}
 .model-quota.quota-other{background:#22364f}
@@ -1504,8 +1507,12 @@ function openModels() {
         if (!m.cap) button.append(`  —  ${m.unavailableReason || 'недоступна на плане'}`);
         else if (!m.free && !m.pro) button.append(`  —  лимит ${m.cap} в день`);
         if (m.vision) button.append(el('span', 'model-vision', 'Картинки'));
-        if (quota !== 'free') {
-          button.append(el('span', 'model-quota quota-' + quota, `Квота моделей ${name}`));
+        if (quota !== 'free' || m.temporary || m.decision) {
+          const badges = el('span', 'model-badges');
+          if (quota !== 'free') badges.append(el('span', 'model-quota quota-' + quota, `Квота моделей ${name}`));
+          if (m.temporary) badges.append(el('span', 'model-quota temporary', 'Временная модель'));
+          if (m.decision) badges.append(el('span', 'model-quota decision', 'Да/нет'), el('span', 'model-quota decision', 'Вероятность'));
+          button.append(badges);
         }
         if (m.description) button.append(el('span', 'model-description', m.description));
         button.disabled = !m.cap;
