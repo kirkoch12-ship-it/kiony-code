@@ -1046,7 +1046,13 @@ function setAttachment(attachment) {
   if (preview.hidden) preview.removeAttribute('src');
   else preview.src = attachment.content;
   $('#attachment-name').textContent = attachment?.name || '';
-  $('#in').placeholder = attachment?.type === 'text' ? 'напиши, что сделать с файлом'
+  updatePrompt();
+}
+
+function updatePrompt() {
+  const attachment = pendingAttachment;
+  $('#in').placeholder = st?.models.find(m => m.id === model)?.decision ? 'вопрос да/нет? затем текст'
+    : attachment?.type === 'text' ? 'напиши, что сделать с файлом'
     : attachment?.type === 'image' ? 'задай вопрос о картинке'
     : 'напиши запрос или / для команд';
 }
@@ -1436,6 +1442,7 @@ async function call(path, body, signal) {
 
 function renderHead() {
   if (!st) return;
+  updatePrompt();
   const selected = st.models.find(m => m.id === model);
   const modelName = selected?.name || model;
   const pool = selected?.free ? 'free' : selected?.plus ? 'plus' : selected?.pro ? 'pro' : 'other';
@@ -2067,7 +2074,11 @@ function renderQuotaCounters() {
 async function command(line) {
   const [c, ...r] = line.trim().split(/\s+/);
   const arg = r.join(' ');
-  if (c === '/models') return openModels();
+  if (c === '/models') {
+    await refresh();
+    if (st) openModels();
+    return;
+  }
   if (c === '/plans') return openPlans();
   if (c === '/settings') return openSettings();
   if (c === '/limits') {

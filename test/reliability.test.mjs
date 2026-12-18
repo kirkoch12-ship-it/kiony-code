@@ -156,8 +156,8 @@ globalThis.fetch = async (input, options = {}) => {
     }
     const thinking = request.reasoning_effort && request.reasoning_effort !== 'none';
     return new Response([
-      ...(thinking ? [{ model: 'kado-overflow', choices: [{ delta: { reasoning_content: 'Проверка' } }] }] : []),
-      { model: 'kado-overflow', choices: [{ delta: { content: 'Готово' }, finish_reason: 'stop' }] },
+      ...(thinking ? [{ model: 'kado', choices: [{ delta: { reasoning_content: 'Проверка' } }] }] : []),
+      { model: 'kado', choices: [{ delta: { content: 'Готово' }, finish_reason: 'stop' }] },
       { choices: [], usage: { prompt_tokens: 21, completion_tokens: 9, total_tokens: 30,
         ...(thinking && { completion_tokens_details: { reasoning_tokens: 4 } }) } },
     ].map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join('') + 'data: [DONE]\n\n', {
@@ -264,8 +264,17 @@ globalThis.fetch = async (input, options = {}) => {
     if (url.pathname.endsWith('/models')) {
       catalogStarted?.();
       if (catalogWait) await catalogWait;
-      return Response.json({ data: ['recursive/flint-v1.1', 'stealth/tinsel-alpha']
+      return Response.json({ data: ['recursive/flint-v1.1', 'langchain/raven-1', 'subquadratic/subq-snap-1.3']
         .map(id => ({ id, pricing: { input: '0', output: '0.0' } })) });
+    }
+    if (url.pathname === '/v1/decisions') {
+      const body = JSON.parse(options.body);
+      assert.equal(body.stream, undefined);
+      assert.equal(body.questions[0].instructions, 'Есть ошибка?');
+      if (body.model === 'langchain/raven-1') assert.equal(body.input[0].content[0].data.messages[0].content, 'test');
+      else assert.equal(body.input, 'user: test');
+      return Response.json({ model: body.model, answers: [{type:'predicate', probability:0.87}],
+        usage: {input_tokens:30,output_tokens:0,total_tokens:30} });
     }
     assert.equal(url.pathname, '/v1/chat/completions');
     providerCalls++;
@@ -297,6 +306,24 @@ globalThis.fetch = async (input, options = {}) => {
   throw new Error('Unexpected external request ' + url.hostname);
 };
 
+// Keep the Kilo adapter regression tests independent of the live catalog.
+assert.ok(['tinsel-alpha','ernie-5.5-flash-preview','particle-1','kado-overflow'].every(id => !MODELS[id]));
+Object.assign(MODELS, {
+  'ernie-5.5-flash-preview': {
+    capability: 2, pro: true,
+    name: 'ERNIE 5.5 Flash Preview', description: 'Быстрые ответы по тексту и коду. Провайдер может использовать запросы для обучения.',
+    unavailableReason: 'Бесплатный доступ закончился',
+    provider: 'kilo', upstream: 'baidu/ernie-5.5-flash-preview:free', input: 0, output: 0,
+    reasoningLevels: ['none', 'low', 'medium', 'high'],
+  },
+  'particle-1': {
+    capability: 3, pro: true, vision: true,
+    name: 'Particle‑1', description: 'Задачи по коду и анализ картинок. Провайдер может использовать запросы для обучения.',
+    unavailableReason: 'Бесплатный доступ закончился',
+    provider: 'kilo', upstream: 'particle-ai/particle-1:free', input: 0, output: 0,
+    reasoningLevels: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'],
+  },
+});
 const { default: route } = await import('../api/route.js');
 const { db } = await import('../lib/store.mjs');
 const { dailyUsageKeys, settleQuota } = await import('../lib/quota.mjs');
@@ -439,11 +466,10 @@ await test('The model catalog orders Free by capability and paid pools by output
   try {
     const { models } = (await api('me', { token })).body;
     assert.deepEqual(models.map(model => model.id), [
-      'nemotron-3.5-lightning-free', 'kado-overflow', 'tinsel-alpha', 'flint-v1.1',
-      'kado', 'gemini-3.5-flash-lite', 'beam-contributor',
+      'nemotron-3.5-lightning-free', 'subq-snap-1.3', 'raven-1', 'flint-v1.1',
+      'kado', 'gemini-3.5-flash-lite', 'beam-contributor', 'glyph-cluster', 'subq-savant-1.4',
       'qwen3.8-27b', 'glm-5.2', 'gemini-4-hydrogen', 'gpt-6-luna', 'ergo-1-0', 'gemini-3-8-flash',
-      'ernie-5.5-flash-preview', 'gemma-4-31b-it', 'deepseek-v4-pro-0813', 'particle-1',
-      'kimi-k3',
+      'gemma-4-31b-it', 'ernie-5.5-flash-preview', 'deepseek-v4-pro-0813', 'kimi-k3', 'particle-1',
       'mistral-nemo', 'ling-3.0-flash', 'qwen3.7-flash', 'mimo-v2.6-flash',
       'qwen4-35b-a3b', 'claude-haiku-5-5', 'gpt-6-2-sol',
     ]);
@@ -454,7 +480,7 @@ await test('The model catalog orders Free by capability and paid pools by output
   }
 });
 
-const pausedModels = ['glm-5.2', 'gemini-4-hydrogen', 'gemini-3-8-flash', 'gpt-6-luna', 'ergo-1-0', 'tinsel-alpha', 'ernie-5.5-flash-preview', 'particle-1'];
+const pausedModels = ['glm-5.2', 'gemini-4-hydrogen', 'gemini-3-8-flash', 'gpt-6-luna', 'ergo-1-0', 'ernie-5.5-flash-preview', 'particle-1'];
 await test('Paused models are visible but cannot start generation or consume quota', async (t) => {
   const previousKey = process.env.MODELSCOPE_API_KEY;
   process.env.MODELSCOPE_API_KEY = 'catalog-fixture';
@@ -636,17 +662,17 @@ await test('Kado shares the Free quota and uses a stable pseudonymous ID across 
     await background.at(-1);
     return (await api('job?id=' + jobId, { token })).body;
   };
-  const catalog = async () => (await api('me', { token: session })).body.models.filter(m => ['kado', 'kado-overflow'].includes(m.id));
+  const catalog = async () => (await api('me', { token: session })).body.models.filter(m => m.id === 'kado');
   try {
     const disabled = await catalog();
-    assert.deepEqual(disabled.map(model => model.name), ['DeepSeek V4 Flash', 'DeepSeek V4.1 Flash 1017']);
+    assert.deepEqual(disabled.map(model => model.name), ['DeepSeek V4.1 Flash 1017']);
     assert.ok(disabled.every(m => m.free && m.cap === 0 && !m.vision && !/Kado/i.test(m.description + m.unavailableReason)));
     process.env.KADO_API_KEY = 'kado_live_byok_fixture';
     assert.match((await start('kado')).error, /недоступна из-за настроек сайта/);
     assert.equal(kadoRequests.length, 0);
 
     process.env.KADO_API_KEY = ' kado_live_fixture ';
-    assert.deepEqual((await catalog()).map(m => [m.id, m.cap, m.browserReview]), [['kado-overflow', 40, false], ['kado', 40, false]]);
+    assert.deepEqual((await catalog()).map(m => [m.id, m.cap, m.browserReview]), [['kado', 40, false]]);
     assert.match((await start('kado', session, { browserReview: {} })).error, /автоисправления/);
     const result = await start('kado', session, { safety_identifier: 'client-supplied-id' });
     assert.equal(result.reply, 'Готово');
@@ -657,8 +683,8 @@ await test('Kado shares the Free quota and uses a stable pseudonymous ID across 
     assert.equal(kadoRequests[0].reasoning_effort, undefined);
 
     process.env.KADO_API_KEY = 'kado_live_fixture-rotated';
-    assert.equal((await start('kado-overflow', await createSession(store, first))).status, 'done');
-    assert.equal(kadoRequests[1].model, 'kado-overflow');
+    assert.equal((await start('kado', await createSession(store, first))).status, 'done');
+    assert.equal(kadoRequests[1].model, 'kado');
     assert.equal(kadoRequests[1].safety_identifier, kadoRequests[0].safety_identifier);
     assert.equal((await start('kado', otherSession)).status, 'done');
     assert.notEqual(kadoRequests[2].safety_identifier, kadoRequests[0].safety_identifier);
@@ -1388,8 +1414,8 @@ await test('Selectable reasoning sends each provider its supported parameter and
     assert.equal(coarenaRequests.at(-1).max_tokens, profile.plusLimits.maxTok);
     await ask('glm-5.2', 'high');
     assert.equal(modelScopeRequests.at(-1).body.reasoning_effort, 'high');
-    await ask('tinsel-alpha', 'max');
-    assert.deepEqual(providerPayload.reasoning, { effort: 'max' });
+    await ask('flint-v1.1', 'high');
+    assert.deepEqual(providerPayload.reasoning, { effort: 'high' });
     await ask('gpt-6-2-sol', 'xhigh');
     assert.equal(cometRequests.at(-1).body.reasoning_effort, 'xhigh');
     assert.ok(cometRequests.at(-1).body.max_completion_tokens > 0);
@@ -1968,5 +1994,20 @@ await test('Temporary Kimi K3 requires a key and zero rates before using the Pro
   } finally {
     if (previous === undefined) delete process.env.APINEX_API_KEY;
     else process.env.APINEX_API_KEY = previous;
+  }
+});
+
+await test('Decision models use typed questions and only charge input usage', async () => {
+  const { createSession } = await import('../lib/sessions.mjs');
+  const session = await createSession(db(), 'decision@example.test');
+  for (const model of ['subq-snap-1.3', 'raven-1']) {
+    const { body: { jobId } } = await api('chat', { token: session, body: {
+      model, messages: [{ role: 'user', content: 'Есть ошибка?\ntest' }],
+    } });
+    await background.at(-1);
+    const job = (await api('job?id=' + jobId, { token: session })).body;
+    assert.equal(job.status, 'done', JSON.stringify(job));
+    assert.match(job.reply, /Да.*87/);
+    assert.deepEqual(job.charge, {pool:'free', requests:1, tokens:30, cost:0});
   }
 });

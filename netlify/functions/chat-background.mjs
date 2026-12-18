@@ -1,3 +1,4 @@
+import { decisionBody } from '../../lib/decisions.mjs';
 import { designHint } from '../../lib/design.mjs';
 import { MODELS } from '../../lib/models.mjs';
 import { readJSON, RequestBodyError } from '../../lib/api-body.mjs';
@@ -131,7 +132,7 @@ async function checkFreePricing(base, modelId, provider, apiKey, needsVision) {
     ...(pricing?.output_tiers || []).map(tier => tier.cost)].some(isPaid)) {
     throw new Error('Модель стала платной и больше недоступна в Kiony Code. Выбери другую через /models.');
   }
-  if (!isZero(pricing?.input) || !isZero(pricing?.output) || pricing.input_tiers || pricing.output_tiers || pricing.varies_by_provider) {
+  if ((pricing?.request != null && !isZero(pricing.request)) || !isZero(pricing?.input) || !isZero(pricing?.output) || pricing.input_tiers || pricing.output_tiers || pricing.varies_by_provider) {
     throw new Error('Модель недоступна: не удалось подтвердить нулевую цену');
   }
 }
@@ -345,6 +346,10 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     if (!browserReview && process.env.VERCEL === '1' && writesProject && checkRequested !== false) {
       hints += '\nHTML is tested offline. Add a fenced kiony-test JSON array of up to 6 {type,value} steps: click (exact button/link), press (a-z, 0-9, Arrow keys, Space, Enter, Escape, Tab), expectText (visible text). Use the same filenames in HTML links and file fences. Offline CDNs: three@0.184.0/build/three.module.js and cannon-es@0.20.0/dist/cannon-es.js via jsDelivr npm. Report only expected behavior.';
     }
+    if (selected.decision) {
+      hints = '';
+      required = attached?.type === 'text' ? '\n' + attached.content : '';
+    }
     const imageTokens = attached?.type === 'image' ? IMAGE_TOKEN_RESERVE : 0;
     function packet(history, scale, extra) {
       const prepared = prepareMessages(history, plan.inTok, selected.historyAsTranscript, scale);
@@ -368,7 +373,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     const off = selected.reasoningLevels?.find(level => level === 'none' || level === 'off');
     const preferred = selected.reasoningLevels?.includes(reasoning) ? reasoning : selected.reasoningEffort;
     const effort = browserReview && off ? off : preferred;
-    const reasoningAllowance = effort === 'none' || effort === 'off' ? 0
+    const reasoningAllowance = selected.decision || effort === 'none' || effort === 'off' ? 0
       : browserReview ? 2048 : (plan.reasoningAllowance ?? REASONING_ALLOWANCES[tier]);
     const replyLimit = reasoningAllowance ? plan.maxTok : undefined;
     const staged = reasoningAllowance > 0 && (isFlashLite || (Boolean(off) && (isKilo || selected.provider === 'gateway')));
@@ -415,7 +420,7 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
     }
     dispatched = true;
     const endpoint = base.replace(/\/+$/, '') + (isGemini ? `/models/${requestedModel}:streamGenerateContent?alt=sse`
-      : anthropic ? '/messages' : '/chat/completions');
+      : selected.decision ? '/decisions' : anthropic ? '/messages' : '/chat/completions');
     const sendCompletion = (payload, { reasoningEffort = effort, ...options } = {}) =>
       fetchForChatJob(store, jobKey, email, endpoint, {
         headers: {
@@ -423,7 +428,9 @@ export async function runChat({ jobId, email, model, messages, reasoning, attach
           ...(apiKey && (isGemini ? { 'x-goog-api-key': apiKey } : anthropic ? { 'x-api-key': apiKey } : { Authorization: `Bearer ${apiKey}` })),
           ...(anthropic && { 'anthropic-version': '2023-06-01' }),
         },
-        body: isGemini ? geminiBody(payload) : anthropic ? anthropicBody(payload, reasoningEffort) : payload,
+        decision: Boolean(selected.decision),
+        body: selected.decision ? decisionBody(requestedModel, prepared, selected.decision)
+          : isGemini ? geminiBody(payload) : anthropic ? anthropicBody(payload, reasoningEffort) : payload,
         anthropic, gemini: isGemini,
         deadline, replyLimit, estimateUsage, reasoningLimit: reasoningAllowance,
         mayPublish: (response, modelId) => {
