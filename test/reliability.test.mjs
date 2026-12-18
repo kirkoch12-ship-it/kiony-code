@@ -467,7 +467,7 @@ await test('The model catalog orders Free by capability and paid pools by output
     const { models } = (await api('me', { token })).body;
     assert.deepEqual(models.map(model => model.id), [
       'nemotron-3.5-lightning-free', 'subq-snap-1.3', 'raven-1', 'flint-v1.1',
-      'kado', 'gemini-3.5-flash-lite', 'beam-contributor', 'glyph-cluster', 'subq-savant-1.4',
+      'kado', 'gemini-3.5-flash-lite', 'beam-contributor',
       'qwen3.8-27b', 'glm-5.2', 'gemini-4-hydrogen', 'gpt-6-luna', 'ergo-1-0', 'gemini-3-8-flash',
       'gemma-4-31b-it', 'ernie-5.5-flash-preview', 'deepseek-v4-pro-0813', 'kimi-k3', 'particle-1',
       'mistral-nemo', 'ling-3.0-flash', 'qwen3.7-flash', 'mimo-v2.6-flash',
